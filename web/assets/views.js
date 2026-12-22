@@ -184,6 +184,7 @@ function renderAuth() {
         totp: f.get('totp') || undefined,
       });
       state.user = await GET('/api/auth/me');
+      await pollHealth();
       if (!location.hash) location.hash = '/';
       renderShell();
     } catch (ex) {
@@ -224,6 +225,7 @@ function renderBootstrap() {
       await POST('/api/auth/bootstrap', { username, password });
       state.hasUsers = true;
       state.user = await GET('/api/auth/me');
+      await pollHealth();
       if (!location.hash) location.hash = '/';
       renderShell();
     } catch (ex) {
@@ -339,9 +341,11 @@ function renderHealthPills() {
 async function renderRoute() {
   const path = normalizePath(location.hash);
   state.route = path;
-  const def = VIEWS[path] || VIEWS['/'];
+  const hiddenCaddy = state.health?.hosting && path === '/domains';
+  const def = hiddenCaddy ? VIEWS['/sites'] : (VIEWS[path] || VIEWS['/']);
+  const activePath = hiddenCaddy ? '/sites' : path;
   // update nav
-  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (VIEWS[path] ? path : '/')));
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (VIEWS[activePath] ? activePath : '/')));
   document.title = `${def.title} · RSPanel`;
   $('#page-title').textContent = def.title;
   $('#page-sub').textContent = def.subtitle || '';
