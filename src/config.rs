@@ -79,6 +79,14 @@ pub struct Config {
     /// Optional MySQL/MariaDB admin credentials.
     #[serde(default)]
     pub mysql: Option<MysqlCfg>,
+    /// Public base URL of the panel, used by the CLI to print the login URL
+    /// (for example "https://panel.example.com:13248"). Optional.
+    #[serde(default)]
+    pub panel_url: Option<String>,
+    /// Nginx vhost that reverse-proxies the panel. When set, `rspanel entrance`
+    /// rewrites its entrance path together with the config file. Optional.
+    #[serde(default)]
+    pub panel_vhost: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -216,6 +224,28 @@ fn default_mysql_user() -> String {
 }
 
 impl Config {
+    /// Config file the CLI should operate on: `RSPANEL_CONFIG`, then
+    /// `/etc/rspanel/rspanel.toml`, then `./rspanel.toml`.
+    pub fn resolve_path() -> Option<std::path::PathBuf> {
+        if let Ok(p) = std::env::var("RSPANEL_CONFIG") {
+            return Some(std::path::PathBuf::from(p));
+        }
+        for candidate in ["/etc/rspanel/rspanel.toml", "rspanel.toml"] {
+            let p = std::path::PathBuf::from(candidate);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    pub fn load_file(path: &std::path::Path) -> anyhow::Result<Self> {
+        let s = std::fs::read_to_string(path)?;
+        let mut cfg: Config = toml::from_str(&s)?;
+        cfg.apply_env();
+        Ok(cfg)
+    }
+
     pub fn load() -> anyhow::Result<Self> {
         let path = std::env::var("RSPANEL_CONFIG").unwrap_or_else(|_| "rspanel.toml".into());
         if !std::path::Path::new(&path).exists() {
@@ -224,10 +254,7 @@ impl Config {
             cfg.apply_env();
             return Ok(cfg);
         }
-        let s = std::fs::read_to_string(&path)?;
-        let mut cfg: Config = toml::from_str(&s)?;
-        cfg.apply_env();
-        Ok(cfg)
+        Self::load_file(std::path::Path::new(&path))
     }
 
     fn apply_env(&mut self) {
@@ -272,19 +299,7 @@ impl Config {
     /// Invalid config values are ignored so the panel never ends up at a path
     /// it cannot serve.
     pub fn entrance_path(&self) -> Option<String> {
-        let raw = self.entrance.as_deref()?.trim();
-        let p = raw.trim_matches('/');
-        if p.is_empty() || p.len() > 120 {
-            return None;
-        }
-        if !p
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
-            || p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
-        {
-            return None;
-        }
-        Some(format!("/{p}"))
+        normalize_entrance(self.entrance.as_deref()?)
     }
 
     pub fn cookie_path(&self) -> String {
@@ -308,6 +323,34 @@ pub struct AppState {
 }
 
 pub type State = Arc<AppState>;
+
+/// Validate and normalise an entrance path: no leading/trailing slash, only
+/// URL-safe characters, never empty, `.` or `..` segments. Returns `None` for
+/// anything the panel would refuse to serve.
+pub fn normalize_entrance(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let p = raw.trim_matches('/');
+    if p.is_empty() || p.len() > 120 {
+        return None;
+    }
+    if !p
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        || p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return None;
+    }
+    Some(format!("/{p}"))
+}
+
+/// Generate a random entrance path. 16 hex characters (64 bits) mixed with a
+/// readable prefix keeps URLs short while remaining unguessable.
+pub fn random_entrance() -> String {
+    use rand::RngCore;
+    let mut raw = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut raw);
+    format!("/{}", hex::encode(raw))
+}
 
 impl AppState {
     pub async fn new(cfg: Config) -> anyhow::Result<State> {
@@ -334,5 +377,31 @@ impl AppState {
             terminal_user,
             sampler: std::sync::Mutex::new(crate::sysmon::Sampler::new()),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entrance_normalisation() {
+        assert_eq!(normalize_entrance("secret"), Some("/secret".into()));
+        assert_eq!(normalize_entrance("/secret/"), Some("/secret".into()));
+        assert_eq!(normalize_entrance("//a/b//"), Some("/a/b".into()));
+        assert_eq!(normalize_entrance(""), None);
+        assert_eq!(normalize_entrance("/"), None);
+        assert_eq!(normalize_entrance("bad path"), None);
+        assert_eq!(normalize_entrance("../escape"), None);
+        assert_eq!(normalize_entrance(&"x".repeat(121)), None);
+    }
+
+    #[test]
+    fn random_entrance_is_usable() {
+        let a = random_entrance();
+        let b = random_entrance();
+        assert!(a.starts_with('/'));
+        assert_eq!(normalize_entrance(&a), Some(a.clone()));
+        assert_ne!(a, b);
     }
 }

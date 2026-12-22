@@ -61,6 +61,12 @@ monitor_retention = 52000
 # https://panel.example.com:13248/my-secret-entrance/ works, nothing else.
 # entrance = "/my-secret-entrance"
 
+# Public panel URL and the Nginx vhost that proxies the panel. Setting these lets
+# `rspanel status`/`rspanel entrance` print a ready-to-open URL and update the
+# proxy together with the config when the entrance changes.
+# panel_url = "https://panel.example.com:13248"
+# panel_vhost = "/etc/nginx/sites-enabled/rspanel.conf"
+
 # Optional Nginx hosting integration. When present RSPanel manages websites,
 # PHP, SSL certificates, services, databases, cron, UFW and FTP. Paths below
 # are the defaults; remove the [hosting] section to disable these features.

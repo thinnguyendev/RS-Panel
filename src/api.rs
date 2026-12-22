@@ -106,26 +106,11 @@ pub async fn bootstrap(State(state): State<SharedState>, Json(req): Json<Bootstr
 }
 
 fn validate_username(u: &str) -> Res<()> {
-    if u.len() < 3 || u.len() > 32 {
-        return Err(AppError::bad("username must be 3-32 characters"));
-    }
-    if !u
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
-    {
-        return Err(AppError::bad("username has invalid characters"));
-    }
-    Ok(())
+    auth::validate_username(u).map_err(AppError::bad)
 }
 
 fn validate_password(p: &str) -> Res<()> {
-    if p.len() < 10 {
-        return Err(AppError::bad("password must be at least 10 characters"));
-    }
-    if p.len() > 200 {
-        return Err(AppError::bad("password too long"));
-    }
-    Ok(())
+    auth::validate_password(p).map_err(AppError::bad)
 }
 
 fn cookie_secure(state: &SharedState) -> bool {

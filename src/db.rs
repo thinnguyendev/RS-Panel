@@ -162,6 +162,66 @@ impl Db {
         Ok(row)
     }
 
+    pub fn list_users(&self) -> Res<Vec<User>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, username, totp_secret, totp_enabled FROM users ORDER BY id",
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    totp_secret: r.get(2)?,
+                    totp_enabled: r.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn find_user_by_id(&self, id: i64) -> Res<Option<(User, String)>> {
+        let c = self.conn.lock().unwrap();
+        let row = c
+            .query_row(
+                "SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id=?",
+                params![id],
+                |r| {
+                    Ok((
+                        User {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            totp_secret: r.get(3)?,
+                            totp_enabled: r.get::<_, i64>(4)? != 0,
+                        },
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Rename a user, refusing to collide with an existing username.
+    pub fn rename_user(&self, user_id: i64, new_username: &str) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        let taken: Option<i64> = c
+            .query_row(
+                "SELECT id FROM users WHERE username=? AND id<>?",
+                params![new_username, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if taken.is_some() {
+            return Err(AppError::bad("username already exists"));
+        }
+        c.execute(
+            "UPDATE users SET username=? WHERE id=?",
+            params![new_username, user_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_totp(&self, user_id: i64, secret: Option<&str>, enabled: bool) -> Res<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
@@ -439,5 +499,52 @@ impl Db {
             params![now(), user, action, detail],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> (Db, std::path::PathBuf) {
+        let p = std::env::temp_dir().join(format!(
+            "rspanel-cli-test-{}-{}.sqlite",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let db = Db::open(&p).unwrap();
+        (db, p)
+    }
+
+    #[test]
+    fn user_admin_operations() {
+        let (db, path) = temp_db();
+        let id = db.create_user("admin", "hash-a").unwrap();
+        assert_eq!(db.user_count().unwrap(), 1);
+
+        // Password update is reflected in find_user.
+        db.update_password(id, "hash-b").unwrap();
+        let (_, hash) = db.find_user("admin").unwrap().unwrap();
+        assert_eq!(hash, "hash-b");
+
+        // Rename, and refuse to collide with an existing name.
+        db.create_user("other", "hash-c").unwrap();
+        db.rename_user(id, "ops").unwrap();
+        assert!(db.find_user("admin").unwrap().is_none());
+        assert!(db.find_user("ops").unwrap().is_some());
+        assert!(db.rename_user(id, "other").is_err());
+
+        // List + TOTP reset used by `rspanel totp disable`.
+        let users = db.list_users().unwrap();
+        assert_eq!(users.len(), 2);
+        db.set_totp(id, Some("SECRET"), true).unwrap();
+        assert!(db.find_user("ops").unwrap().unwrap().0.totp_enabled);
+        db.set_totp(id, None, false).unwrap();
+        let (u, _) = db.find_user("ops").unwrap().unwrap();
+        assert!(!u.totp_enabled);
+        assert!(u.totp_secret.is_none());
+        assert!(db.find_user_by_id(id).unwrap().is_some());
+
+        let _ = std::fs::remove_file(&path);
     }
 }

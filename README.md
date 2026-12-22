@@ -168,6 +168,39 @@ certificate renewal from aaPanel's `acme_v2.py` to acme.sh:
 6. Verify all sites, then remove dead `bt-monitor`/`site_total` syslog lines from
    the vhosts.
 
+## Command line
+
+No arguments starts the server. Pass a command to run the aaPanel-style CLI
+(`bt` equivalent) on the server; it works on the same config and SQLite
+database as the running panel:
+
+```bash
+rspanel status                    # service state, entrance and login URL
+rspanel info                      # same, plus config/data/binary paths
+rspanel start|stop|restart        # control the rspanel systemd service
+rspanel logs -n 200               # recent journal entries
+
+rspanel password [USER]           # change a password (prompts twice, hidden)
+rspanel user list                 # list accounts
+rspanel user create NAME          # create an extra account
+rspanel user rename OLD NEW       # rename an account
+rspanel totp disable [USER]       # emergency 2FA recovery
+
+rspanel entrance show             # print the current secret entrance + URL
+rspanel entrance set PATH         # set a specific entrance
+rspanel entrance rotate           # generate a new random entrance
+```
+
+Passwords are read from `--password VALUE`, `RSPANEL_NEW_PASSWORD`, or an
+interactive prompt; they are never echoed or printed. Password/TOTP/entrance
+changes restart the service so old sessions die — pass `--no-restart` to skip
+that.
+
+When the optional `panel_url` and `panel_vhost` keys are set, `entrance` also
+rewrites the Nginx proxy vhost and reloads Nginx, validating with `nginx -t`
+and rolling both files back if Nginx rejects the change. Every CLI mutation is
+appended to the panel audit log.
+
 ## Configuration reference
 
 See [`config.example.toml`](./config.example.toml). Key fields:

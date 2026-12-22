@@ -123,6 +123,32 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     }
 }
 
+/// Shared username rules: 3-32 characters, letters/digits plus `_ . -`.
+/// Used by the HTTP API and the CLI so both enforce the same policy.
+pub fn validate_username(u: &str) -> Result<(), String> {
+    if u.len() < 3 || u.len() > 32 {
+        return Err("username must be 3-32 characters".into());
+    }
+    if !u
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+    {
+        return Err("username has invalid characters".into());
+    }
+    Ok(())
+}
+
+/// Shared password rules (minimum length), used by the API and the CLI.
+pub fn validate_password(p: &str) -> Result<(), String> {
+    if p.len() < 10 {
+        return Err("password must be at least 10 characters".into());
+    }
+    if p.len() > 200 {
+        return Err("password too long".into());
+    }
+    Ok(())
+}
+
 // ---------- cookies ----------
 
 pub fn get_cookie(headers: &HeaderMap, name: &str) -> Option<String> {

@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod caddy;
+mod cli;
 mod cmd;
 mod config;
 mod cron;
@@ -38,6 +39,12 @@ use axum::response::IntoResponse;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // `rspanel <command>` runs the CLI; no arguments starts the server.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if !argv.is_empty() {
+        return cli::run(&argv).await;
+    }
+
     // rustls needs a process-wide crypto provider because we use no-provider features.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
