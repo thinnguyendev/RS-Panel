@@ -36,6 +36,7 @@ Light and dark themes, switchable from the top bar or *Settings → Appearance*:
 ![Dashboard — dark](docs/screenshot-dashboard-dark.png)
 ![Sites and SSL](docs/screenshot-sites.png)
 ![Sign in](docs/screenshot-login.png)
+![Landing page](docs/screenshot-landing.png)
 
 ## The secret entrance
 
