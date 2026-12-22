@@ -42,20 +42,20 @@ Light and dark themes, switchable from the top bar or *Settings → Appearance*:
 Like aaPanel's security entrance, RS Panel is only served under a random path:
 
 ```toml
-entrance = "/secretentrance"
+entrance = "/my-secret-entrance"
 ```
 
 With that set:
 
-- `GET /secretentrance/` serves the panel; `/secretentrance/api/...`, `/secretentrance/assets/...`
-  and `/secretentrance/ws/...` all work without any frontend changes.
-- `/secretentrance` redirects (308) to `/secretentrance/`.
+- `GET /my-secret-entrance/` serves the panel; `/my-secret-entrance/api/...`,
+  `/my-secret-entrance/assets/...` and `/my-secret-entrance/ws/...` all work without any frontend changes.
+- `/my-secret-entrance` redirects (308) to `/my-secret-entrance/`.
 - **Every other path returns a plain 404** — no login form, no asset, no API.
 
 The protection is applied twice: the Nginx vhost for the panel listener only
-proxies `/secretentrance/` and returns 404 for everything else, and the Rust router is
+proxies `/my-secret-entrance/` and returns 404 for everything else, and the Rust router is
 mounted under the entrance so it cannot serve anything outside it even if the
-proxy rule were bypassed. Session cookies use `Path=/secretentrance`.
+proxy rule were bypassed. Session cookies use `Path=/my-secret-entrance`.
 
 Use this Nginx vhost as a template (it also works without a reverse proxy if you
 let RS Panel listen on TLS directly):
@@ -67,9 +67,9 @@ server {
     ssl_certificate     /path/to/panel/fullchain.pem;
     ssl_certificate_key /path/to/panel/privkey.pem;
 
-    location = /secretentrance { return 308 /secretentrance/; }
+    location = /my-secret-entrance { return 308 /my-secret-entrance/; }
 
-    location ^~ /secretentrance/ {
+    location ^~ /my-secret-entrance/ {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
@@ -174,7 +174,7 @@ running and moved certificate renewal from aaPanel's `acme_v2.py` to acme.sh:
 See [`config.example.toml`](./config.example.toml). Key fields:
 
 - `bind` — panel listen address (keep on loopback).
-- `entrance` — secret URL prefix, e.g. `/secretentrance`.
+- `entrance` — secret URL prefix, e.g. `/my-secret-entrance`.
 - `data_dir` — SQLite DB, sessions, site index and database backups.
 - `files_root` / `apps_dir` — file manager sandbox root and Compose directory.
 - `[hosting]` — Nginx, acme.sh, Pure-FTPd and web-root paths.

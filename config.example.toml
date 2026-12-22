@@ -58,8 +58,8 @@ monitor_retention = 52000
 
 # Secret URL prefix for the whole panel. Every other path returns 404. This is
 # the same idea as the aaPanel "security entrance": only
-# https://panel.example.com:13248/secretentrance/ works, nothing else.
-# entrance = "/secretentrance"
+# https://panel.example.com:13248/my-secret-entrance/ works, nothing else.
+# entrance = "/my-secret-entrance"
 
 # Optional Nginx hosting integration. When present RSPanel manages websites,
 # PHP, SSL certificates, services, databases, cron, UFW and FTP. Paths below

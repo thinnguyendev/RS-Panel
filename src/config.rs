@@ -69,7 +69,7 @@ pub struct Config {
     /// If empty, the Origin host must match Host header.
     #[serde(default)]
     pub allowed_origin: Option<String>,
-    /// Secret URL prefix for the entire panel, e.g. "/secretentrance". Requests to
+    /// Secret URL prefix for the entire panel, e.g. "/my-secret-entrance". Requests to
     /// any other path get a plain 404. Empty means the panel is at "/".
     #[serde(default)]
     pub entrance: Option<String>,

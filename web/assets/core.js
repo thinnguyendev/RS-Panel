@@ -90,11 +90,11 @@ document.addEventListener('click', (e) => {
 });
 
 /* ---------- base path / API ---------- */
-// When RSPanel is served under a secret entrance ("/secretentrance"), every URL the
+// When RSPanel is served under a secret entrance ("/my-secret-entrance"), every URL the
 // browser uses must carry that prefix. The server rewrites the prefix away, so
 // fetch()/WebSocket URLs are built from the current document location.
 const BASE_PATH = (() => {
-  // Derive from the initial document URL at script load, e.g. "/secretentrance".
+  // Derive from the initial document URL at script load, e.g. "/my-secret-entrance".
   const p = location.pathname.replace(/\/+$/, '');
   return p === '' ? '' : p;
 })();
