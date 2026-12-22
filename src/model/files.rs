@@ -20,6 +20,11 @@ fn root_of(state: &State) -> PathBuf {
     PathBuf::from(&state.cfg.files_root)
 }
 
+/// The managed root as the browser should display it.
+pub fn root(state: &State) -> String {
+    root_of(state).to_string_lossy().to_string()
+}
+
 /// Join a user-supplied relative path to the configured root and guarantee the
 /// result stays inside it (defeats `..`, absolute paths and symlink escapes).
 pub fn resolve(state: &State, rel: &str) -> Res<(PathBuf, PathBuf)> {
@@ -135,10 +140,13 @@ pub async fn read_file(state: &State, rel: &str, max_bytes: u64) -> Res<Vec<u8>>
     Ok(tokio::fs::read(&path).await?)
 }
 
-pub async fn write_file(state: &State, rel: &str, data: &[u8]) -> Res<()> {
+pub async fn write_file(state: &State, rel: &str, data: &[u8], create_only: bool) -> Res<()> {
     let (_, path) = resolve(state, rel)?;
     if path.is_dir() {
         return Err(AppError::bad("is a directory"));
+    }
+    if create_only && path.exists() {
+        return Err(AppError::bad("a file or folder with that name already exists"));
     }
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -278,4 +286,69 @@ fn collect<'a>(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A throwaway state whose files root is a fresh temp directory.
+    fn temp_state(name: &str) -> (State, PathBuf) {
+        // reqwest's rustls backend needs a process-wide provider, which main
+        // installs at startup; tests install it themselves.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = std::env::temp_dir().join(format!("rspanel-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut cfg: crate::model::config::Config =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        cfg.files_root = dir.join("root").to_string_lossy().to_string();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        std::fs::create_dir_all(&cfg.files_root).unwrap();
+        let state = Arc::new(crate::model::config::AppState {
+            db: crate::model::db::Db::open(&data_dir.join("rspanel.sqlite")).unwrap(),
+            cfg,
+            start: std::time::Instant::now(),
+            docker: reqwest::Client::new(),
+            http: reqwest::Client::new(),
+            sessions: crate::model::auth::SessionStore::new(),
+            terminal_user: None,
+            sampler: std::sync::Mutex::new(crate::model::sysmon::Sampler::new()),
+        });
+        (state, dir)
+    }
+
+    #[test]
+    fn resolve_blocks_traversal() {
+        let (state, dir) = temp_state("traversal");
+        assert!(resolve(&state, "../etc/passwd").is_err());
+        assert!(resolve(&state, "a/../../etc").is_err());
+        // A normal nested path resolves inside the root.
+        let (root, p) = resolve(&state, "a/b.txt").unwrap();
+        assert_eq!(root, dir.join("root").canonicalize().unwrap());
+        assert!(p.starts_with(&root));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_is_reported_as_configured() {
+        let (state, dir) = temp_state("root");
+        assert_eq!(root(&state), dir.join("root").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_only_refuses_existing_file() {
+        let (state, dir) = temp_state("create-only");
+        write_file(&state, "a.txt", b"one", false).await.unwrap();
+        assert!(write_file(&state, "a.txt", b"two", true).await.is_err());
+        // Editing an existing file is still allowed without create_only.
+        write_file(&state, "a.txt", b"two", false).await.unwrap();
+        assert_eq!(tokio::fs::read(dir.join("root/a.txt")).await.unwrap(), b"two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

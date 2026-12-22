@@ -406,6 +406,23 @@ pub async fn service_status(
     Ok(Json(crate::model::services::status(&state, &name).await?))
 }
 
+pub async fn service_logs(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+    Path(name): Path<String>,
+    Query(q): Query<ServiceLogQuery>,
+) -> Res<Json<Value>> {
+    Ok(Json(
+        crate::model::services::logs(&state, &name, q.lines.unwrap_or(200)).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ServiceLogQuery {
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
 // ---------------- databases ----------------
 
 pub async fn list_databases(

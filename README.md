@@ -14,13 +14,13 @@ config file, one systemd unit, and a secret entrance that only you know.
 |---|---|
 | **Websites** | Lists your existing Nginx vhosts (imported read-only so their custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Access/error log viewer. |
 | **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
-| **Services** | Start, stop, restart, enable and check systemd units: Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron, RSPanel. |
+| **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
 | **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. |
 | **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. |
 | **Firewall** | UFW status, add/delete rules (port or range, protocol, action, source IP/CIDR, comment), enable/disable — with a guard that always allows SSH before enabling. Deleting a rule removes its IPv6 twin too. |
 | **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
 | **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
-| **Files & terminal** | Sandboxed file manager and a PTY-backed web terminal (privilege drop via `terminal_user`). |
+| **Files & terminal** | Sandboxed file manager with an editable path bar, breadcrumbs, upload, rename, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
 | **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
 | **Panel security** | Secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. |
 
@@ -309,7 +309,7 @@ presenter/model layer, so the web UI and the CLI can never drift apart.
 
 ```
 web/assets/
-  vendor/            xterm + fit addon (unmodified)
+  vendor/            xterm + fit addon, CodeMirror 5 + modes/addons (unmodified)
   css/               app.css, favicon.svg
   model/             API client, app state, formatters — no DOM writes
     api.js             base path, fetch/WebSocket URLs, GET/POST/PUT/DEL

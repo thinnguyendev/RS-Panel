@@ -607,7 +607,11 @@ pub async fn files_list(
     Query(q): Query<PathQuery>,
 ) -> Res<Json<Value>> {
     let entries = files::list(&state, &q.path).await?;
-    Ok(Json(json!({ "path": q.path, "entries": entries })))
+    Ok(Json(json!({
+        "path": q.path,
+        "root": files::root(&state),
+        "entries": entries,
+    })))
 }
 
 pub async fn files_tree_route(
@@ -634,6 +638,8 @@ pub async fn files_read(
 pub struct WriteReq {
     pub path: String,
     pub content: String,
+    #[serde(default)]
+    pub create_only: bool,
 }
 
 pub async fn files_write(
@@ -641,7 +647,7 @@ pub async fn files_write(
     user: AuthUser,
     Json(req): Json<WriteReq>,
 ) -> Res<Json<Value>> {
-    files::write_file(&state, &req.path, req.content.as_bytes()).await?;
+    files::write_file(&state, &req.path, req.content.as_bytes(), req.create_only).await?;
     state.db.audit(&user.username, "file_write", &req.path)?;
     Ok(Json(json!({ "ok": true })))
 }

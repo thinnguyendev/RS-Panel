@@ -151,6 +151,7 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/ssl/renew", post(view::hosting_api::renew_certs))
         .route("/services", get(view::hosting_api::list_services))
         .route("/services/{name}/status", get(view::hosting_api::service_status))
+        .route("/services/{name}/logs", get(view::hosting_api::service_logs))
         .route("/services/{name}/action/{action}", post(view::hosting_api::service_action))
         .route("/databases", get(view::hosting_api::list_databases))
         .route("/databases/backups", get(view::hosting_api::db_backups))

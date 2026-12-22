@@ -7,6 +7,9 @@
 <title>RSPanel</title>
 <link rel="icon" type="image/svg+xml" href="assets/css/favicon.svg">
 <link rel="stylesheet" href="assets/vendor/xterm.css">
+<link rel="stylesheet" href="assets/vendor/codemirror/codemirror.min.css">
+<link rel="stylesheet" href="assets/vendor/codemirror/addon/dialog/dialog.min.css">
+<link rel="stylesheet" href="assets/vendor/codemirror/addon/fold/foldgutter.min.css">
 <link rel="stylesheet" href="assets/css/app.css">
 <script>
   // Apply the saved theme before first paint to avoid a flash.
@@ -29,7 +32,39 @@
 <script src="assets/model/format.js"></script>
 <script src="assets/model/api.js"></script>
 <script src="assets/model/store.js"></script>
+<!-- vendor: editor -->
+<script src="assets/vendor/codemirror/codemirror.min.js"></script>
+<script src="assets/vendor/codemirror/addon/mode/simple.min.js"></script>
+<script src="assets/vendor/codemirror/mode/xml/xml.min.js"></script>
+<script src="assets/vendor/codemirror/mode/javascript/javascript.min.js"></script>
+<script src="assets/vendor/codemirror/mode/css/css.min.js"></script>
+<script src="assets/vendor/codemirror/mode/htmlmixed/htmlmixed.min.js"></script>
+<script src="assets/vendor/codemirror/mode/php/php.min.js"></script>
+<script src="assets/vendor/codemirror/mode/markdown/markdown.min.js"></script>
+<script src="assets/vendor/codemirror/mode/python/python.min.js"></script>
+<script src="assets/vendor/codemirror/mode/shell/shell.min.js"></script>
+<script src="assets/vendor/codemirror/mode/sql/sql.min.js"></script>
+<script src="assets/vendor/codemirror/mode/yaml/yaml.min.js"></script>
+<script src="assets/vendor/codemirror/mode/rust/rust.min.js"></script>
+<script src="assets/vendor/codemirror/mode/properties/properties.min.js"></script>
+<script src="assets/vendor/codemirror/mode/dockerfile/dockerfile.min.js"></script>
+<script src="assets/vendor/codemirror/mode/clike/clike.min.js"></script>
+<script src="assets/vendor/codemirror/mode/nginx/nginx.min.js"></script>
+<script src="assets/vendor/codemirror/mode/go/go.min.js"></script>
+<script src="assets/vendor/codemirror/addon/edit/closebrackets.min.js"></script>
+<script src="assets/vendor/codemirror/addon/edit/matchbrackets.min.js"></script>
+<script src="assets/vendor/codemirror/addon/selection/active-line.min.js"></script>
+<script src="assets/vendor/codemirror/addon/search/searchcursor.min.js"></script>
+<script src="assets/vendor/codemirror/addon/search/search.min.js"></script>
+<script src="assets/vendor/codemirror/addon/dialog/dialog.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/foldcode.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/foldgutter.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/brace-fold.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/xml-fold.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/indent-fold.min.js"></script>
+<script src="assets/vendor/codemirror/addon/fold/comment-fold.min.js"></script>
 <!-- view -->
+
 <script src="assets/view/icons.js"></script>
 <script src="assets/view/dom.js"></script>
 <script src="assets/view/ui.js"></script>

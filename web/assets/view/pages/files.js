@@ -3,30 +3,69 @@
    ============================================================ */
 
 /* ---------- files ---------- */
+const FILE_LANG_BY_EXT = {
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+  ts: 'javascript', tsx: 'javascript',
+  json: 'javascript',
+  css: 'css', scss: 'css', less: 'css',
+  html: 'htmlmixed', htm: 'htmlmixed', vue: 'htmlmixed', svelte: 'htmlmixed',
+  xml: 'xml', svg: 'xml',
+  php: 'php',
+  py: 'python',
+  sh: 'shell', bash: 'shell', zsh: 'shell', env: 'shell',
+  sql: 'sql',
+  md: 'markdown', markdown: 'markdown',
+  yml: 'yaml', yaml: 'yaml',
+  rs: 'rust', toml: 'properties', ini: 'properties', conf: 'properties', cfg: 'properties',
+  nginx: 'nginx',
+  go: 'go',
+  c: 'clike', h: 'clike', cpp: 'clike', hpp: 'clike', java: 'clike',
+  dockerfile: 'dockerfile',
+};
+
+function filesLangFor(name) {
+  const base = String(name || '').split('/').pop();
+  if (base === 'Dockerfile') return 'dockerfile';
+  const ext = base.includes('.') ? base.split('.').pop().toLowerCase() : '';
+  return FILE_LANG_BY_EXT[ext] || null;
+}
+
+function filesLangLabel(mode) {
+  const labels = {
+    javascript: 'JavaScript / JSON', css: 'CSS', htmlmixed: 'HTML',
+    xml: 'XML', php: 'PHP', python: 'Python', shell: 'Shell', sql: 'SQL',
+    markdown: 'Markdown', yaml: 'YAML', rust: 'Rust', properties: 'Config',
+    nginx: 'Nginx', go: 'Go', clike: 'C / C++ / Java', dockerfile: 'Dockerfile',
+  };
+  return labels[mode] || 'Text';
+}
+
 function filesPageHtml() {
   return `
-      <div class="card">
-        <div class="card-head" style="flex-wrap:wrap">
-          <div class="toolbar">
-            <button class="btn sm" id="file-up" title="Parent folder" aria-label="Parent folder">${icon('arrow_up_right', 14)} Up</button>
-          </div>
-          <div class="toolbar">
-            <button class="btn sm" id="file-mkdir">${icon('folder', 14)} New folder</button>
+      <div class="card files-card">
+        <div class="files-bar">
+          <button class="icon-btn" id="file-up" title="Parent folder" aria-label="Parent folder">${icon('arrow_up', 16)}</button>
+          <form class="files-path" id="files-path-form">
+            <label class="files-path-label" for="file-path">Path</label>
+            <input class="input mono" id="file-path" name="path" autocomplete="off" spellcheck="false" placeholder="/">
+            <button class="btn sm" type="submit">Go</button>
+          </form>
+          <div class="toolbar files-actions">
+            <button class="btn sm" id="file-newfile">${icon('file', 14)} New file</button>
+            <button class="btn sm" id="file-mkdir">${icon('folder', 14)} Folder</button>
             <button class="btn sm" id="file-upload-btn">${icon('upload', 14)} Upload</button>
             <input type="file" id="file-upload" multiple hidden>
-            <button class="btn sm" id="file-refresh" title="Refresh" aria-label="Refresh">${icon('refresh', 15)}</button>
+            <button class="icon-btn" id="file-refresh" title="Refresh" aria-label="Refresh">${icon('refresh', 16)}</button>
           </div>
         </div>
-        <div class="card-pad-top" style="padding-bottom:8px">
-          <nav class="crumbs" id="crumbs" aria-label="Current folder"></nav>
-        </div>
+        <nav class="crumbs" id="crumbs" aria-label="Current folder"></nav>
         <div id="files-list"></div>
       </div>`;
 }
 
-function filesCrumbsHtml(cwd) {
+function filesCrumbsHtml(cwd, rootPath = '') {
   const parts = cwd ? cwd.split('/') : [];
-  const crumb = [`<button data-crumb="" class="${parts.length ? '' : 'current'}">${icon('folder', 14)} root</button>`];
+  const crumb = [`<button data-crumb="" class="${parts.length ? '' : 'current'}">${icon('folder', 14)} ${esc(rootPath || 'root')}</button>`];
   parts.forEach((p, i) => {
     const path = parts.slice(0, i + 1).join('/');
     const isLast = i === parts.length - 1;
@@ -42,13 +81,17 @@ function filesEmptyHtml() {
   return emptyState('folder', 'This folder is empty', 'Upload files or create a folder to get started.');
 }
 
+function filesNoMatchHtml(q) {
+  return emptyState('search', 'No matches', `Nothing matches “${q}”.`);
+}
+
 function filesTableHtml(entries) {
   const rows = entries.map((f) => `
         <tr>
           <td>
             ${f.is_dir
-              ? `<a href="#" data-dir="${esc(f.path)}" class="cell-title" style="display:inline-flex;align-items:center;gap:8px">${icon('folder', 17, 'file-ico dir')}${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</a>`
-              : `<span class="cell-title" style="display:inline-flex;align-items:center;gap:8px">${icon('file', 17, 'file-ico')}${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</span>`}
+              ? `<a href="#" data-dir="${esc(f.path)}" class="file-name"><span class="file-ico dir">${icon('folder', 17)}</span>${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</a>`
+              : `<a href="#" data-open="${esc(f.path)}" class="file-name"><span class="file-ico">${icon('file', 17)}</span>${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</a>`}
           </td>
           <td class="num sub">${f.is_dir ? '—' : fmtBytes(f.size)}</td>
           <td class="sub">${f.modified ? esc(fmtTime(f.modified)) : '—'}</td>
@@ -57,6 +100,7 @@ function filesTableHtml(entries) {
             <div class="row-actions">
               ${f.is_dir ? '' : `<button class="btn sm" data-edit="${esc(f.path)}" title="Edit" aria-label="Edit">${icon('edit', 14)}</button>`}
               ${f.is_dir ? '' : `<button class="btn sm" data-dl="${esc(f.path)}" title="Download" aria-label="Download">${icon('download', 14)}</button>`}
+              <button class="btn sm" data-rename="${esc(f.path)}" title="Rename" aria-label="Rename">${icon('pencil', 14)}</button>
               <button class="btn sm danger" data-del="${esc(f.path)}" title="Delete" aria-label="Delete">${icon('trash', 14)}</button>
             </div>
           </td>
@@ -66,6 +110,58 @@ function filesTableHtml(entries) {
             <tbody>${rows}</tbody></table></div>`;
 }
 
-function filesEditorBodyHtml(content) {
-  return `<textarea class="input editor" id="file-editor" spellcheck="false">${esc(content)}</textarea>`;
+/* The editor modal: a full-height code editor with language, position and
+   save state; CodeMirror is used when it loaded, a textarea otherwise. */
+function filesEditorBodyHtml(path, content, lang) {
+  return `
+          <div class="editor-bar">
+            <div class="editor-file">
+              <span class="cell-title">${esc(path.split('/').pop())}</span>
+              <span class="sub mono">${esc(path.split('/').slice(0, -1).join('/') || '/')}</span>
+            </div>
+            <div class="toolbar">
+              <select class="input editor-lang" id="editor-lang" aria-label="Language"></select>
+              <span class="editor-state sub" id="editor-state"></span>
+              <button class="btn sm" id="editor-wrapl" aria-pressed="false" title="Toggle line wrap">${icon('list', 14)} Wrap</button>
+            </div>
+          </div>
+          <div class="editor-shell">
+            <textarea class="editor-text" id="file-editor" spellcheck="false" wrap="off">${esc(content)}</textarea>
+          </div>`;
+}
+
+function filesNewFileBodyHtml() {
+  return `
+          <div class="form-error" id="file-new-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-new-name">File name</label>
+              <input class="input mono" id="file-new-name" placeholder="index.html" autocomplete="off" spellcheck="false" required>
+              <span class="hint">Use a path with slashes to create a file in a sub-folder, e.g. <span class="mono">css/app.css</span>.</span>
+            </div>
+          </div>`;
+}
+
+function filesRenameBodyHtml(path, name) {
+  return `
+          <div class="form-error" id="file-rename-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-rename-name">New name</label>
+              <input class="input mono" id="file-rename-name" value="${esc(name)}" autocomplete="off" spellcheck="false" required>
+              <span class="hint">Rename inside <span class="mono">${esc(path.split('/').slice(0, -1).join('/') || '/')}</span>. Use a path to move it to another folder.</span>
+            </div>
+          </div>`;
+}
+
+function filesNewFolderBodyHtml() {
+  return `
+          <div class="form-error" id="file-new-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-new-name">Folder name</label>
+              <input class="input mono" id="file-new-name" placeholder="assets" autocomplete="off" spellcheck="false" required>
+              <span class="hint">Relative to the folder you are in.</span>
+            </div>
+          </div>`;
 }
