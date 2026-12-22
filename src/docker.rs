@@ -1,0 +1,367 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::config::State;
+use crate::err::{AppError, Res};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub ports: Vec<String>,
+    pub created: i64,
+    pub project: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContainerStats {
+    pub cpu_percent: f64,
+    pub mem_usage: u64,
+    pub mem_limit: u64,
+    pub mem_percent: f64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+    pub block_read: u64,
+    pub block_write: u64,
+}
+
+async fn get_json(state: &State, path: &str) -> Res<Value> {
+    let url = format!("http://localhost{path}");
+    let resp = state
+        .docker
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::bad(format!("Docker socket error: {e}")))?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("docker: HTTP {status}: {}", truncate(&text, 300)),
+        ));
+    }
+    Ok(serde_json::from_str(&text)?)
+}
+
+async fn post_raw(state: &State, method: reqwest::Method, path: &str) -> Res<Option<Value>> {
+    let url = format!("http://localhost{path}");
+    let resp = state
+        .docker
+        .request(method, &url)
+        .send()
+        .await
+        .map_err(|e| AppError::bad(format!("Docker socket error: {e}")))?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() && status.as_u16() != 304 {
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("docker: HTTP {status}: {}", truncate(&text, 300)),
+        ));
+    }
+    Ok(serde_json::from_str(&text).ok())
+}
+
+fn truncate(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        s
+    } else {
+        &s[..n]
+    }
+}
+
+pub async fn ping(state: &State) -> bool {
+    let url = "http://localhost/_ping";
+    match state.docker.get(url).send().await {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+pub async fn list_containers(state: &State) -> Res<Vec<Container>> {
+    let v = get_json(state, "/containers/json?all=1").await?;
+    let mut out = Vec::new();
+    for c in v.as_array().cloned().unwrap_or_default() {
+        let names = c["Names"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str().map(|s| s.trim_start_matches('/').to_string()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let project = c["Labels"]["com.docker.compose.project"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let ports = c["Ports"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        let ip = p["IP"].as_str().unwrap_or("");
+                        let pub_port = p["PublicPort"].as_u64().unwrap_or(0);
+                        let priv_port = p["PrivatePort"].as_u64().unwrap_or(0);
+                        let ty = p["Type"].as_str().unwrap_or("tcp");
+                        if pub_port > 0 {
+                            let bind = if ip.is_empty() { "0.0.0.0" } else { ip };
+                            Some(format!("{bind}:{pub_port}->{priv_port}/{ty}"))
+                        } else {
+                            Some(format!("{priv_port}/{ty}"))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        out.push(Container {
+            id: c["Id"].as_str().unwrap_or("").chars().take(12).collect(),
+            name: names,
+            image: c["Image"].as_str().unwrap_or("").to_string(),
+            state: c["State"].as_str().unwrap_or("").to_string(),
+            status: c["Status"].as_str().unwrap_or("").to_string(),
+            ports: if ports.is_empty() {
+                vec![]
+            } else {
+                ports.split(", ").map(|s| s.to_string()).collect()
+            },
+            created: c["Created"].as_i64().unwrap_or(0),
+            project,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub async fn container_action(state: &State, id: &str, action: &str) -> Res<()> {
+    validate_container_id(id)?;
+    let path = match action {
+        "start" => format!("/containers/{id}/start"),
+        "stop" => format!("/containers/{id}/stop?t=10"),
+        "restart" => format!("/containers/{id}/restart?t=10"),
+        "kill" => format!("/containers/{id}/kill"),
+        "pause" => format!("/containers/{id}/pause"),
+        "unpause" => format!("/containers/{id}/unpause"),
+        "remove" => format!("/containers/{id}?force=1"),
+        _ => return Err(AppError::bad("unsupported action")),
+    };
+    let method = if action == "remove" {
+        reqwest::Method::DELETE
+    } else {
+        reqwest::Method::POST
+    };
+    post_raw(state, method, &path).await?;
+    Ok(())
+}
+
+pub async fn container_logs(state: &State, id: &str, tail: u32) -> Res<String> {
+    validate_container_id(id)?;
+    let url = format!(
+        "http://localhost/containers/{id}/logs?stdout=1&stderr=1&tail={}&timestamps=0",
+        tail.min(5000)
+    );
+    let resp = state
+        .docker
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::bad(format!("Docker socket error: {e}")))?;
+    let status = resp.status();
+    let bytes = resp.bytes().await?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("docker: HTTP {status}"),
+        ));
+    }
+    Ok(strip_docker_stream(&bytes))
+}
+
+/// Docker log streams are multiplexed with an 8-byte header per frame when
+/// the container has no TTY. Return a best-effort text without headers.
+fn strip_docker_stream(bytes: &[u8]) -> String {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut stripped_any = false;
+    while i + 8 <= bytes.len() {
+        let ty = bytes[i];
+        let size = u32::from_be_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
+        if (ty == 0 || ty == 1 || ty == 2) && i + 8 + size <= bytes.len() {
+            out.extend_from_slice(&bytes[i + 8..i + 8 + size]);
+            i += 8 + size;
+            stripped_any = true;
+        } else {
+            break;
+        }
+    }
+    if stripped_any {
+        String::from_utf8_lossy(&out).to_string()
+    } else {
+        String::from_utf8_lossy(bytes).to_string()
+    }
+}
+
+fn validate_container_id(id: &str) -> Res<()> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return Err(AppError::bad("invalid container id"));
+    }
+    Ok(())
+}
+
+/// One-shot stats (non-streaming).
+pub async fn container_stats(state: &State, id: &str) -> Res<ContainerStats> {
+    validate_container_id(id)?;
+    let url = format!("http://localhost/containers/{id}/stats?stream=false");
+    let resp = state
+        .docker
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::bad(format!("Docker socket error: {e}")))?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("docker: HTTP {status}: {}", truncate(&text, 300)),
+        ));
+    }
+    let v: Value = serde_json::from_str(&text)?;
+    // CPU: (cpu_delta / system_delta) * online_cpus * 100
+    let cpu_delta = v["cpu_stats"]["cpu_usage"]["total_usage"].as_u64().unwrap_or(0) as f64
+        - v["precpu_stats"]["cpu_usage"]["total_usage"].as_u64().unwrap_or(0) as f64;
+    let system_delta = v["cpu_stats"]["system_cpu_usage"].as_u64().unwrap_or(0) as f64
+        - v["precpu_stats"]["system_cpu_usage"].as_u64().unwrap_or(0) as f64;
+    let online = v["cpu_stats"]["online_cpus"]
+        .as_u64()
+        .or_else(|| v["cpu_stats"]["cpu_usage"]["percpu_usage"].as_array().map(|a| a.len() as u64))
+        .unwrap_or(1) as f64;
+    let cpu_percent = if system_delta > 0.0 && cpu_delta > 0.0 {
+        (cpu_delta / system_delta) * online * 100.0
+    } else {
+        0.0
+    };
+    let mem_usage = v["memory_stats"]["usage"].as_u64().unwrap_or(0);
+    let mem_limit = v["memory_stats"]["limit"].as_u64().unwrap_or(0);
+    let cache = v["memory_stats"]["stats"]["cache"].as_u64().unwrap_or(0);
+    let mem_used = mem_usage.saturating_sub(cache);
+    let net_rx = v["networks"]
+        .as_object()
+        .map(|o| o.values().filter_map(|n| n["rx_bytes"].as_u64()).sum())
+        .unwrap_or(0);
+    let net_tx = v["networks"]
+        .as_object()
+        .map(|o| o.values().filter_map(|n| n["tx_bytes"].as_u64()).sum())
+        .unwrap_or(0);
+    let blk_read = v["blkio_stats"]["io_service_bytes_recursive"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|x| x["op"].as_str().map(|s| s.eq_ignore_ascii_case("read")).unwrap_or(false))
+                .filter_map(|x| x["value"].as_u64())
+                .sum()
+        })
+        .unwrap_or(0);
+    let blk_write = v["blkio_stats"]["io_service_bytes_recursive"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|x| x["op"].as_str().map(|s| s.eq_ignore_ascii_case("write")).unwrap_or(false))
+                .filter_map(|x| x["value"].as_u64())
+                .sum()
+        })
+        .unwrap_or(0);
+    Ok(ContainerStats {
+        cpu_percent,
+        mem_usage: mem_used,
+        mem_limit,
+        mem_percent: if mem_limit > 0 {
+            mem_used as f64 / mem_limit as f64 * 100.0
+        } else {
+            0.0
+        },
+        net_rx,
+        net_tx,
+        block_read: blk_read,
+        block_write: blk_write,
+    })
+}
+
+/// All compose projects detected from app directories.
+pub async fn list_projects(state: &State) -> Res<Vec<Project>> {
+    let apps_dir = std::path::PathBuf::from(&state.cfg.apps_dir);
+    let mut out = Vec::new();
+    if !apps_dir.exists() {
+        return Ok(out);
+    }
+    let mut rd = tokio::fs::read_dir(&apps_dir).await?;
+    while let Some(ent) = rd.next_entry().await? {
+        if !ent.file_type().await?.is_dir() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_string();
+        if !valid_app_name(&name) {
+            continue;
+        }
+        let compose = ent.path().join("docker-compose.yml");
+        let compose_alt = ent.path().join("compose.yml");
+        let has_compose = compose.exists() || compose_alt.exists();
+        out.push(Project {
+            name,
+            dir: ent.path().to_string_lossy().to_string(),
+            has_compose,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Project {
+    pub name: String,
+    pub dir: String,
+    pub has_compose: bool,
+}
+
+pub fn valid_app_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && !name.starts_with('.')
+}
+
+/// Run docker compose in an app directory.
+pub async fn compose(state: &State, name: &str, args: &[&str]) -> Res<String> {
+    if !valid_app_name(name) {
+        return Err(AppError::bad("invalid app name"));
+    }
+    let dir = std::path::PathBuf::from(&state.cfg.apps_dir).join(name);
+    if !dir.is_dir() {
+        return Err(AppError::bad("app not found"));
+    }
+    let out = tokio::process::Command::new("docker")
+        .arg("compose")
+        .args(args)
+        .current_dir(&dir)
+        .output()
+        .await?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        return Err(AppError::bad(format!(
+            "docker compose failed: {}",
+            truncate(&format!("{stdout}{stderr}"), 800)
+        )));
+    }
+    Ok(stdout)
+}

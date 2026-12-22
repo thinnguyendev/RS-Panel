@@ -1,0 +1,27 @@
+[Unit]
+Description=RSPanel — lightweight Rust server control panel
+After=network-online.target docker.service nginx.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=RSPANEL_CONFIG=/etc/rspanel/rspanel.toml
+Environment=RSPANEL_WEB_DIR=/opt/rspanel/web
+ExecStart=/usr/local/bin/rspanel
+Restart=on-failure
+RestartSec=3
+# Runs as root because it manages Nginx, systemd, MariaDB, UFW, Pure-FTPd,
+# acme.sh and Docker. The terminal drops privileges to `terminal_user` when set.
+User=root
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+# acme.sh lives under /root, and crontab edits touch the spool directory.
+ReadWritePaths=/var/lib/rspanel /srv /root/.acme.sh /var/spool/cron/crontabs /etc/ufw
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,264 @@
+# RS Panel (RS-Panel)
+
+**A fast, focused server control panel written in Rust** — the aaPanel replacement
+that keeps the websites and databases you already run. One small binary, one
+config file, one systemd unit, and a secret entrance that only you know.
+
+[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](#license)
+
+***REMOVED***
+
+## What it does
+
+| Area | What RS Panel gives you |
+|---|---|
+| **Websites** | Lists your existing Nginx vhosts (imported read-only so their custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Access/error log viewer. |
+| **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
+| **Services** | Start, stop, restart, enable and check systemd units: Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron, RSPanel. |
+| **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. |
+| **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. |
+| **Firewall** | UFW status, add/delete rules (port or range, protocol, action, source IP/CIDR, comment), enable/disable — with a guard that always allows SSH before enabling. Deleting a rule removes its IPv6 twin too. |
+| **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
+| **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
+| **Files & terminal** | Sandboxed file manager and a PTY-backed web terminal (privilege drop via `terminal_user`). |
+| **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
+| **Panel security** | Secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. |
+
+The backend is a single static binary (~6.9 MB release, no Python/Node runtime).
+The frontend ships as static assets with **no build step**.
+
+### Screenshots
+
+Light and dark themes, switchable from the top bar or *Settings → Appearance*:
+
+![Dashboard — light](docs/screenshot-dashboard.png)
+![Dashboard — dark](docs/screenshot-dashboard-dark.png)
+![Sites and SSL](docs/screenshot-sites.png)
+![Sign in](docs/screenshot-login.png)
+
+## The secret entrance
+
+Like aaPanel's security entrance, RS Panel is only served under a random path:
+
+```toml
+entrance = "/secretentrance"
+```
+
+With that set:
+
+- `GET /secretentrance/` serves the panel; `/secretentrance/api/...`, `/secretentrance/assets/...`
+  and `/secretentrance/ws/...` all work without any frontend changes.
+- `/secretentrance` redirects (308) to `/secretentrance/`.
+- **Every other path returns a plain 404** — no login form, no asset, no API.
+
+The protection is applied twice: the Nginx vhost for the panel listener only
+proxies `/secretentrance/` and returns 404 for everything else, and the Rust router is
+mounted under the entrance so it cannot serve anything outside it even if the
+proxy rule were bypassed. Session cookies use `Path=/secretentrance`.
+
+Use this Nginx vhost as a template (it also works without a reverse proxy if you
+let RS Panel listen on TLS directly):
+
+```nginx
+server {
+    listen 13248 ssl default_server;
+    server_name _;
+    ssl_certificate     /path/to/panel/fullchain.pem;
+    ssl_certificate_key /path/to/panel/privkey.pem;
+
+    location = /secretentrance { return 308 /secretentrance/; }
+
+    location ^~ /secretentrance/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 300s;
+        proxy_buffering off;
+        client_max_body_size 64m;
+    }
+
+    location / { return 404; }
+}
+```
+
+## Quick start (local dev)
+
+```bash
+cargo build --release
+
+cat > /tmp/rspanel.toml <<'EOF'
+bind = "127.0.0.1:8080"
+data_dir = "/tmp/rspanel-data"
+web_dir = "/path/to/rspanel/web"
+files_root = "/srv"
+apps_dir = "/srv/apps"
+caddy_manage = false
+EOF
+RSPANEL_CONFIG=/tmp/rspanel.toml ./target/release/rspanel
+
+# open http://127.0.0.1:8080 — create the admin account on first visit
+```
+
+The hosting features only activate when a `[hosting]` section is configured
+(see `config.example.toml`), so a laptop run still starts without Nginx.
+
+## Install on a server
+
+```bash
+sudo ./deploy/install.sh            # binary, web assets, systemd unit, example config
+sudo nano /etc/rspanel/rspanel.toml # entrance, hosting paths, mysql credentials
+sudo systemctl enable --now rspanel
+```
+
+Then open the panel through the entrance path and create the admin account.
+The systemd unit keeps the app on loopback (`127.0.0.1:8080`); expose it through
+Nginx on a TLS port with the vhost above (the production host uses 13248).
+
+### Hosting integration
+
+Add a `[hosting]` section to enable the website/SSL/service/database/cron/firewall/FTP
+features. Defaults match an aaPanel installation:
+
+```toml
+[hosting]
+vhost_dir = "/www/server/panel/vhost/nginx"
+cert_dir = "/www/server/panel/vhost/cert"
+sites_root = "/www/wwwroot"
+logs_dir = "/www/wwwlogs"
+nginx_bin = "/www/server/nginx/sbin/nginx"
+nginx_conf = "/www/server/nginx/conf/nginx.conf"
+acme_bin = "/root/.acme.sh/acme.sh"
+acme_home = "/root/.acme.sh"
+ftp_bin = "/www/server/pure-ftpd/bin/pure-pw"
+ftp_passwd = "/www/server/pure-ftpd/etc/pureftpd.passwd"
+ftp_pdb = "/www/server/pure-ftpd/etc/pureftpd.pdb"
+web_user = "www"
+
+[mysql]
+user = "root"
+password = "change-me"
+```
+
+Existing vhosts are **imported read-only**: RS Panel shows their domains, type,
+root and certificate state, but will not rewrite or delete them, so custom
+`include`/rewrite rules (WordPress, proxies, headers) are safe. Sites created in
+RS Panel are marked *Managed* and are fully editable.
+
+### Migrating from aaPanel
+
+The production migration this project was built for kept every existing site
+running and moved certificate renewal from aaPanel's `acme_v2.py` to acme.sh:
+
+1. Back up `/www/server/panel/vhost`, `/root/.acme.sh`, the root crontab and the
+   panel TLS files.
+2. Make sure each site answers `/.well-known/acme-challenge/` over HTTP (a
+   catch-all proxy needs an explicit location for it — see the
+   `vpn.example.com` fix in this repo's history).
+3. Issue and install one certificate through acme.sh, verify, then repeat for the
+   rest with the site webroot. The acme.sh cron then owns renewal.
+4. Point `acme.sh`'s reload command at `nginx -t && nginx -s reload`.
+5. Deploy RS Panel, e-mail the old `panel-ssl-sync.sh` script and any cron that
+   called `/etc/init.d/bt`, then disable `btpanel`, `BT-FirewallServices`,
+   `monitor`, `site_total` and the unused Apache/OpenLiteSpeed services.
+6. Verify all sites, then remove dead `bt-monitor`/`site_total` syslog lines from
+   the vhosts.
+
+## Configuration reference
+
+See [`config.example.toml`](./config.example.toml). Key fields:
+
+- `bind` — panel listen address (keep on loopback).
+- `entrance` — secret URL prefix, e.g. `/secretentrance`.
+- `data_dir` — SQLite DB, sessions, site index and database backups.
+- `files_root` / `apps_dir` — file manager sandbox root and Compose directory.
+- `[hosting]` — Nginx, acme.sh, Pure-FTPd and web-root paths.
+- `[mysql]` — MariaDB admin credentials (never returned by the API).
+- `trust_proxy` — set when behind a reverse proxy that sets `X-Forwarded-For`
+  (also marks cookies `Secure`).
+- `public_ip` — optional; flags domains whose DNS does not resolve to it.
+- `terminal_user` — drops the terminal shell to this user when running as root.
+- `caddyfile`, `caddy_admin`, `acme_email`, `caddy_manage` — optional Caddy
+  reverse-proxy integration for hosts where Caddy, not Nginx, is the web server.
+
+## API overview
+
+All endpoints are under `<entrance>/api` and require the session cookie (except
+`auth/status`, `auth/login`, `auth/bootstrap`, `auth/logout`).
+
+- Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`
+- Health: `GET /api/health` (Docker, Nginx/Caddy, hosting, entrance, version)
+- Hosting: `GET|POST /api/sites`, `PUT|DELETE /api/sites/{name}`, `POST /api/sites/sync`, `GET /api/sites/logs/{name}`
+- SSL: `GET /api/ssl`, `POST /api/sites/{name}/ssl/issue`, `POST /api/sites/{name}/ssl/cert`, `POST /api/ssl/renew`
+- Services: `GET /api/services`, `GET /api/services/{name}/status`, `POST /api/services/{name}/action/{start|stop|restart|enable|disable}`
+- Databases: `GET /api/databases`, `POST /api/databases/mysql|postgres`, `DELETE /api/databases/mysql|postgres/{name}`, `POST /api/databases/.../{name}/backup`, `GET /api/databases/backups`
+- Cron: `GET|POST /api/cron`, `DELETE /api/cron?line=...`
+- Firewall: `GET /api/firewall`, `POST /api/firewall/rules`, `DELETE /api/firewall/rules/{n}`, `POST /api/firewall/toggle`
+- FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
+- Docker / apps / files / monitoring / domains (Caddy): see `src/main.rs`
+- WebSockets: `ws://host<entrance>/ws/metrics`, `ws://host<entrance>/ws/terminal`
+
+## Security notes
+
+- Argon2id password hashing, TOTP (RFC 6238) with a ±1 step window, hashed/opaque
+  session tokens, login rate limit (8 failures / 5 min per IP).
+- Entrance path enforced twice (Nginx + Rust router); cookies scoped to it.
+- CSRF guard: non-GET `/api` requests with a mismatched `Origin` are rejected.
+- File manager path resolution canonicalizes and confines to `files_root`.
+- Site creation validates domains/roots/proxy targets and tests the full Nginx
+  config before reloading; rejected configs are rolled back.
+- Nginx/MySQL/Pure-FTPd/systemctl arguments are passed as argument arrays — no
+  shell string interpolation of user input.
+- The panel runs as root to manage the stack. The terminal drops privileges when
+  `terminal_user` is set. Protect the entrance path like a password.
+
+## Limitations
+
+- Single admin user (no reseller / multi-tenant accounts).
+- Existing ("Imported") Nginx vhosts are read-only by design; edit their files
+  manually or recreate them as managed sites.
+- Cron management targets the root crontab only.
+- No mail server management, DNS server management or alerting yet.
+- Metrics history is ~72h at 5s resolution (configurable via `monitor_retention`).
+- Caddy integration is optional; on Nginx hosts it simply shows as not installed.
+
+## Layout
+
+```
+src/
+  main.rs        routes, entrance mounting, startup, security headers/CSRF
+  api.rs         HTTP handlers, auth, docker, apps, files, system
+  hosting_api.rs handlers for sites/SSL/services/databases/cron/firewall/FTP
+  auth.rs        sessions, Argon2, TOTP, cookies, Origin check
+  config.rs      config, hosting/mysql sections, entrance path helpers
+  db.rs          SQLite schema + queries
+  cmd.rs         async command runner with timeout and stdin
+  hosting/mod.rs Nginx vhost import/render/validate + managed sites
+  ssl.rs         acme.sh issue/install/list, certificate parsing
+  services.rs    systemd unit management (allow-list)
+  databases.rs   MariaDB/PostgreSQL list/create/drop/backup
+  cron.rs        root crontab parse/validate/add/delete
+  firewall.rs    UFW status/add/delete (IPv4+IPv6 pairs)
+  ftp.rs         Pure-FTPd account management
+  caddy.rs       optional Caddyfile generation + reload
+  monitor.rs     domain/DNS/HTTP/TLS checker
+  sysmon.rs      system sampler + live broadcast
+  docker.rs      Docker Engine API client + compose wrapper
+  files.rs       sandboxed filesystem API
+  terminal.rs    PTY WebSocket + metrics WebSocket
+web/             panel UI (no build step)
+***REMOVED***
+docs/            screenshots
+deploy/          rspanel.service, install.sh
+```
+
+Run tests with `cargo test`.
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

@@ -1,0 +1,87 @@
+# RSPanel configuration. Copy to /etc/rspanel/rspanel.toml and edit.
+# Environment overrides: RSPANEL_CONFIG (path), RSPANEL_BIND, RSPANEL_DATA_DIR,
+# RSPANEL_WEB_DIR, RSPANEL_FILES_ROOT, RSPANEL_APPS_DIR, RSPANEL_CADDY_BIN,
+# RSPANEL_CADDYFILE, RSPANEL_CADDY_ADMIN, RSPANEL_ACME_EMAIL.
+
+# Panel listen address. Keep it on loopback and reach it through Tailscale or
+# a reverse proxy with MFA, or bind to a private interface.
+bind = "127.0.0.1:8080"
+
+# Optional TLS for the panel itself (not the managed websites).
+# tls = { cert = "/etc/rspanel/panel.crt", key = "/etc/rspanel/panel.key" }
+
+# SQLite, sessions, etc.
+data_dir = "/var/lib/rspanel"
+
+# Static web UI (shipped in the repo under web/).
+web_dir = "/opt/rspanel/web"
+
+# Directories the file manager and terminal are allowed to work in.
+files_root = "/srv"
+apps_dir = "/srv/apps"
+
+# Caddy integration. RSPanel generates this Caddyfile from the domains table
+# and reloads Caddy through its admin API.
+caddy_bin = "caddy"
+caddyfile = "/etc/caddy/Caddyfile"
+caddy_admin = "localhost:2019"
+acme_email = "you@example.com"
+
+# Set false if you manage Caddy by hand (domains are then only tracked).
+caddy_manage = true
+
+# Use these if another web server owns 80/443. Remember to open the alternate
+# ports in your firewall and use them when testing.
+# caddy_http_port = 8080
+# caddy_https_port = 8443
+
+# True when RSPanel sits behind a trusted reverse proxy that sets
+# X-Forwarded-For (also makes cookies Secure).
+trust_proxy = false
+
+# Monitors
+monitor_interval_secs = 5
+domain_check_interval_secs = 60
+http_timeout_secs = 10
+# Set to the server's public IP to flag domains whose DNS records are wrong.
+# public_ip = "203.0.113.10"
+# Number of 5-second samples kept (~72h).
+monitor_retention = 52000
+
+# When running as root, the terminal drops privileges to this user.
+# terminal_user = "deploy"
+
+# Allowed scheme://host[:port] for WebSocket/API Origin checks. If unset, the
+# Origin host must match the Host header (works for direct and proxied access).
+# allowed_origin = "https://panel.example.com"
+
+
+# Secret URL prefix for the whole panel. Every other path returns 404. This is
+# the same idea as the aaPanel "security entrance": only
+# https://panel.example.com:13248/secretentrance/ works, nothing else.
+# entrance = "/secretentrance"
+
+# Optional Nginx hosting integration. When present RSPanel manages websites,
+# PHP, SSL certificates, services, databases, cron, UFW and FTP. Paths below
+# are the defaults; remove the [hosting] section to disable these features.
+# [hosting]
+# vhost_dir = "/www/server/panel/vhost/nginx"
+# cert_dir = "/www/server/panel/vhost/cert"
+# sites_root = "/www/wwwroot"
+# logs_dir = "/www/wwwlogs"
+# nginx_bin = "/www/server/nginx/sbin/nginx"
+# nginx_conf = "/www/server/nginx/conf/nginx.conf"
+# php_include = "enable-php-84.conf"
+# acme_bin = "/root/.acme.sh/acme.sh"
+# acme_home = "/root/.acme.sh"
+# ftp_bin = "/www/server/pure-ftpd/bin/pure-pw"
+# ftp_passwd = "/www/server/pure-ftpd/etc/pureftpd.passwd"
+# ftp_pdb = "/www/server/pure-ftpd/etc/pureftpd.pdb"
+# web_user = "www"
+
+# MariaDB/MySQL admin credentials used by the Databases page. Use a dedicated
+# root-level account; the password never leaves the server and is never returned
+# by the API.
+# [mysql]
+# user = "root"
+# password = "change-me"

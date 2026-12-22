@@ -1,0 +1,443 @@
+use std::sync::Mutex;
+
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::err::{AppError, Res};
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub totp_secret: Option<String>,
+    pub totp_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Domain {
+    pub id: i64,
+    pub host: String,
+    pub upstream: String,
+    pub tls: bool,
+    pub enabled: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DomainCheck {
+    pub domain_id: i64,
+    pub ts: String,
+    pub dns_ok: bool,
+    pub dns_ips: String,
+    pub http_status: Option<i64>,
+    pub http_ms: Option<i64>,
+    pub tls_expires: Option<i64>,
+    pub tls_days_left: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Metric {
+    pub ts: i64,
+    pub cpu: f64,
+    pub mem: f64,
+    pub load1: f64,
+    pub rx: f64,
+    pub tx: f64,
+}
+
+pub fn now() -> String {
+    Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+impl Db {
+    pub fn open(path: &std::path::Path) -> anyhow::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> anyhow::Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                totp_secret TEXT,
+                totp_enabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS domains (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host TEXT NOT NULL UNIQUE,
+                upstream TEXT NOT NULL,
+                tls INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS domain_checks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+                ts TEXT NOT NULL,
+                dns_ok INTEGER NOT NULL DEFAULT 0,
+                dns_ips TEXT NOT NULL DEFAULT '',
+                http_status INTEGER,
+                http_ms INTEGER,
+                tls_expires INTEGER,
+                tls_days_left INTEGER,
+                error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_dc_domain_ts ON domain_checks(domain_id, ts);
+            CREATE TABLE IF NOT EXISTS metrics (
+                ts INTEGER PRIMARY KEY,
+                cpu REAL NOT NULL,
+                mem REAL NOT NULL,
+                load1 REAL NOT NULL,
+                rx REAL NOT NULL,
+                tx REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                user TEXT NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    // ---- users ----
+    pub fn user_count(&self) -> Res<i64> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
+    }
+
+    pub fn create_user(&self, username: &str, hash: &str) -> Res<i64> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO users(username, password_hash, created_at) VALUES (?,?,?)",
+            params![username, hash, now()],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn find_user(&self, username: &str) -> Res<Option<(User, String)>> {
+        let c = self.conn.lock().unwrap();
+        let row = c
+            .query_row(
+                "SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE username=?",
+                params![username],
+                |r| {
+                    Ok((
+                        User {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            totp_secret: r.get(3)?,
+                            totp_enabled: r.get::<_, i64>(4)? != 0,
+                        },
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn set_totp(&self, user_id: i64, secret: Option<&str>, enabled: bool) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE users SET totp_secret=?, totp_enabled=? WHERE id=?",
+            params![secret, enabled as i64, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_password(&self, user_id: i64, hash: &str) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE users SET password_hash=? WHERE id=?",
+            params![hash, user_id],
+        )?;
+        Ok(())
+    }
+
+    // ---- domains ----
+    pub fn list_domains(&self) -> Res<Vec<Domain>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, host, upstream, tls, enabled, created_at FROM domains ORDER BY host",
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Domain {
+                    id: r.get(0)?,
+                    host: r.get(1)?,
+                    upstream: r.get(2)?,
+                    tls: r.get::<_, i64>(3)? != 0,
+                    enabled: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_domain(&self, id: i64) -> Res<Option<Domain>> {
+        let c = self.conn.lock().unwrap();
+        let d = c
+            .query_row(
+                "SELECT id, host, upstream, tls, enabled, created_at FROM domains WHERE id=?",
+                params![id],
+                |r| {
+                    Ok(Domain {
+                        id: r.get(0)?,
+                        host: r.get(1)?,
+                        upstream: r.get(2)?,
+                        tls: r.get::<_, i64>(3)? != 0,
+                        enabled: r.get::<_, i64>(4)? != 0,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(d)
+    }
+
+    pub fn add_domain(&self, host: &str, upstream: &str, tls: bool) -> Res<Domain> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO domains(host, upstream, tls, enabled, created_at) VALUES (?,?,?,1,?)",
+            params![host, upstream, tls as i64, now()],
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::ConstraintViolation => {
+                AppError::bad(format!("Domain {host} already exists"))
+            }
+            e => e.into(),
+        })?;
+        let id = c.last_insert_rowid();
+        drop(c);
+        Ok(self.get_domain(id)?.unwrap())
+    }
+
+    pub fn update_domain(&self, id: i64, upstream: &str, tls: bool, enabled: bool) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE domains SET upstream=?, tls=?, enabled=? WHERE id=?",
+            params![upstream, tls as i64, enabled as i64, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_domain(&self, id: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("DELETE FROM domains WHERE id=?", params![id])?;
+        Ok(())
+    }
+
+    pub fn insert_check(&self, ck: &DomainCheck) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO domain_checks(domain_id, ts, dns_ok, dns_ips, http_status, http_ms, tls_expires, tls_days_left, error) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![
+                ck.domain_id,
+                ck.ts,
+                ck.dns_ok as i64,
+                ck.dns_ips,
+                ck.http_status,
+                ck.http_ms,
+                ck.tls_expires,
+                ck.tls_days_left,
+                ck.error
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_checks(&self) -> Res<Vec<DomainCheck>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            r#"SELECT c.domain_id, c.ts, c.dns_ok, c.dns_ips, c.http_status, c.http_ms, c.tls_expires, c.tls_days_left, c.error
+               FROM domain_checks c
+               INNER JOIN (SELECT domain_id, MAX(id) AS max_id FROM domain_checks GROUP BY domain_id) m
+               ON c.id = m.max_id"#,
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(DomainCheck {
+                    domain_id: r.get(0)?,
+                    ts: r.get(1)?,
+                    dns_ok: r.get::<_, i64>(2)? != 0,
+                    dns_ips: r.get(3)?,
+                    http_status: r.get(4)?,
+                    http_ms: r.get(5)?,
+                    tls_expires: r.get(6)?,
+                    tls_days_left: r.get(7)?,
+                    error: r.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn domain_history(&self, domain_id: i64, limit: i64) -> Res<Vec<DomainCheck>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            r#"SELECT domain_id, ts, dns_ok, dns_ips, http_status, http_ms, tls_expires, tls_days_left, error
+               FROM domain_checks WHERE domain_id=? ORDER BY id DESC LIMIT ?"#,
+        )?;
+        let rows = st
+            .query_map(params![domain_id, limit], |r| {
+                Ok(DomainCheck {
+                    domain_id: r.get(0)?,
+                    ts: r.get(1)?,
+                    dns_ok: r.get::<_, i64>(2)? != 0,
+                    dns_ips: r.get(3)?,
+                    http_status: r.get(4)?,
+                    http_ms: r.get(5)?,
+                    tls_expires: r.get(6)?,
+                    tls_days_left: r.get(7)?,
+                    error: r.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn prune_checks(&self, domain_id: i64, keep: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "DELETE FROM domain_checks WHERE domain_id=? AND id NOT IN (SELECT id FROM domain_checks WHERE domain_id=? ORDER BY id DESC LIMIT ?)",
+            params![domain_id, domain_id, keep],
+        )?;
+        Ok(())
+    }
+
+    // ---- metrics ----
+    pub fn insert_metric(&self, m: &Metric) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO metrics(ts, cpu, mem, load1, rx, tx) VALUES (?,?,?,?,?,?)",
+            params![m.ts, m.cpu, m.mem, m.load1, m.rx, m.tx],
+        )?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn latest_metric(&self) -> Res<Option<Metric>> {
+        let c = self.conn.lock().unwrap();
+        let m = c
+            .query_row(
+                "SELECT ts, cpu, mem, load1, rx, tx FROM metrics ORDER BY ts DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(Metric {
+                        ts: r.get(0)?,
+                        cpu: r.get(1)?,
+                        mem: r.get(2)?,
+                        load1: r.get(3)?,
+                        rx: r.get(4)?,
+                        tx: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(m)
+    }
+
+    pub fn metric_history(&self, since_ts: i64) -> Res<Vec<Metric>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT ts, cpu, mem, load1, rx, tx FROM metrics WHERE ts >= ? ORDER BY ts",
+        )?;
+        let rows = st
+            .query_map(params![since_ts], |r| {
+                Ok(Metric {
+                    ts: r.get(0)?,
+                    cpu: r.get(1)?,
+                    mem: r.get(2)?,
+                    load1: r.get(3)?,
+                    rx: r.get(4)?,
+                    tx: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn prune_metrics(&self, keep: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "DELETE FROM metrics WHERE ts NOT IN (SELECT ts FROM metrics ORDER BY ts DESC LIMIT ?)",
+            params![keep],
+        )?;
+        Ok(())
+    }
+
+    // ---- settings ----
+    #[allow(dead_code)]
+    pub fn get_setting(&self, key: &str) -> Res<Option<String>> {
+        let c = self.conn.lock().unwrap();
+        let v = c
+            .query_row("SELECT value FROM settings WHERE key=?", params![key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(v)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_setting(&self, key: &str, value: &str) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn audit_tail(&self, limit: i64) -> Res<Vec<serde_json::Value>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT id, ts, user, action, detail FROM audit ORDER BY id DESC LIMIT ?")?;
+        let rows = st
+            .query_map(params![limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "ts": r.get::<_, String>(1)?,
+                    "user": r.get::<_, String>(2)?,
+                    "action": r.get::<_, String>(3)?,
+                    "detail": r.get::<_, Option<String>>(4)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn audit(&self, user: &str, action: &str, detail: &str) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO audit(ts, user, action, detail) VALUES (?,?,?,?)",
+            params![now(), user, action, detail],
+        )?;
+        Ok(())
+    }
+}
