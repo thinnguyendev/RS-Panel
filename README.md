@@ -7,7 +7,6 @@ config file, one systemd unit, and a secret entrance that only you know.
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](#license)
 
-***REMOVED***
 
 ## What it does
 
@@ -30,13 +29,13 @@ The frontend ships as static assets with **no build step**.
 
 ### Screenshots
 
-Light and dark themes, switchable from the top bar or *Settings → Appearance*:
+Light and dark themes, switchable from the top bar or *Settings → Appearance*.
+Screenshots use placeholder `example.com` sites and a demo hostname:
 
 ![Dashboard — light](docs/screenshot-dashboard.png)
 ![Dashboard — dark](docs/screenshot-dashboard-dark.png)
 ![Sites and SSL](docs/screenshot-sites.png)
 ![Sign in](docs/screenshot-login.png)
-![Landing page](docs/screenshot-landing.png)
 
 ## The secret entrance
 
@@ -119,7 +118,7 @@ sudo systemctl enable --now rspanel
 
 Then open the panel through the entrance path and create the admin account.
 The systemd unit keeps the app on loopback (`127.0.0.1:8080`); expose it through
-Nginx on a TLS port with the vhost above (the production host uses 13248).
+Nginx on a TLS port with the vhost above.
 
 ### Hosting integration
 
@@ -153,14 +152,13 @@ RS Panel are marked *Managed* and are fully editable.
 
 ### Migrating from aaPanel
 
-The production migration this project was built for kept every existing site
-running and moved certificate renewal from aaPanel's `acme_v2.py` to acme.sh:
+A typical aaPanel migration keeps every existing site running and moves
+certificate renewal from aaPanel's `acme_v2.py` to acme.sh:
 
 1. Back up `/www/server/panel/vhost`, `/root/.acme.sh`, the root crontab and the
    panel TLS files.
 2. Make sure each site answers `/.well-known/acme-challenge/` over HTTP (a
-   catch-all proxy needs an explicit location for it — see the
-   `vpn.example.com` fix in this repo's history).
+   catch-all proxy needs an explicit location for it).
 3. Issue and install one certificate through acme.sh, verify, then repeat for the
    rest with the site webroot. The acme.sh cron then owns renewal.
 4. Point `acme.sh`'s reload command at `nginx -t && nginx -s reload`.
@@ -253,8 +251,7 @@ src/
   files.rs       sandboxed filesystem API
   terminal.rs    PTY WebSocket + metrics WebSocket
 web/             panel UI (no build step)
-***REMOVED***
-docs/            screenshots
+docs/            screenshots (example.com demo data)
 deploy/          rspanel.service, install.sh
 ```
 

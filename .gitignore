@@ -2,3 +2,5 @@ target/
 *.sqlite
 *.sqlite-*
 rspanel.toml
+# Local marketing site source (not part of the public repository)
+landing/

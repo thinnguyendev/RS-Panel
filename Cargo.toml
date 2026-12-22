@@ -2,7 +2,7 @@
 name = "rspanel"
 version = "0.1.0"
 edition = "2021"
-description = "RSPanel — lightweight Rust server control panel (Caddy + Docker + monitor)"
+description = "RS Panel — lightweight Rust server control panel (Nginx/Caddy sites, SSL, Docker, databases, cron, firewall, FTP)"
 license = "MIT"
 
 [dependencies]
