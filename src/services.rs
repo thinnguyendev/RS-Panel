@@ -116,9 +116,10 @@ pub async fn action(state: &State, name: &str, action: &str) -> Res<Value> {
     if known(name).is_none() {
         return Err(AppError::new(StatusCode::NOT_FOUND, "unknown service"));
     }
+    // start/stop/restart/reload are what the UI offers; changing boot
+    // enablement is left to the administrator on the command line.
     let verb = match action {
         "start" | "stop" | "restart" | "reload" => action,
-        "enable" | "disable" => action,
         _ => return Err(AppError::bad("unsupported action")),
     };
     let out = crate::cmd::run("systemctl", &[verb, name], T).await?;

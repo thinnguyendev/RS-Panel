@@ -46,6 +46,7 @@ async function boot() {
   if (!state.authenticated) return renderAuth();
   try {
     state.user = await GET('/api/auth/me');
+    await pollHealth();
     renderShell();
   } catch {
     renderAuth();
@@ -237,14 +238,18 @@ function renderBootstrap() {
 function renderShell() {
   document.title = 'RSPanel';
   const cur = normalizePath(location.hash);
-  const nav = NAV_GROUPS.map((g) => `
+  const nav = NAV_GROUPS.map((g) => {
+    const items = g.items.filter((it) => !(state.health?.hosting && it.path === '/domains'));
+    if (!items.length) return '';
+    return `
     <div class="nav-group">
       ${g.label ? `<div class="group">${esc(g.label)}</div>` : ''}
-      ${g.items.map((it) => `
+      ${items.map((it) => `
         <a href="#${it.path}" data-nav="${it.path}" class="${cur === it.path ? 'active' : ''}">
           ${icon(it.icon, 18)}<span>${esc(it.label)}</span>
         </a>`).join('')}
-    </div>`).join('');
+    </div>`;
+  }).join('');
   $('#app').innerHTML = `
   <div class="app">
     <aside class="sidebar" id="sidebar">

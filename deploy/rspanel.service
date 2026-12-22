@@ -18,7 +18,7 @@ NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=read-only
 # acme.sh lives under /root, and crontab edits touch the spool directory.
-ReadWritePaths=/var/lib/rspanel /srv /root/.acme.sh /var/spool/cron/crontabs /etc/ufw
+ReadWritePaths=/var/lib/rspanel /srv /root/.acme.sh /var/spool/cron/crontabs /etc/ufw /etc/systemd/system
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
