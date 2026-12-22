@@ -1,0 +1,23 @@
+//! Model layer: entities, persistence and integrations with the host OS
+//! (Nginx, acme.sh, systemd, Docker, databases). Nothing here knows about
+//! HTTP, JSON request shapes or the web UI.
+
+pub mod auth;
+pub mod caddy;
+pub mod cmd;
+pub mod config;
+pub mod cron;
+pub mod databases;
+pub mod db;
+pub mod docker;
+pub mod err;
+pub mod files;
+pub mod firewall;
+pub mod ftp;
+pub mod hosting;
+pub mod monitor;
+pub mod realtime;
+pub mod services;
+pub mod ssl;
+pub mod sysmon;
+pub mod terminal;

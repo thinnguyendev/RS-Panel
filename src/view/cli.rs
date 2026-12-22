@@ -1,0 +1,415 @@
+//! Command-line interface for RSPanel, mirroring the everyday `bt` commands of
+//! aaPanel: account/password recovery, secret entrance management and service
+//! control.
+//!
+//! This is a *view*: it parses arguments, prompts for input and prints results.
+//! All use-cases live in `crate::presenter` so the HTTP API and the CLI share
+//! exactly the same behaviour.
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+
+use crate::model::config::Config;
+use crate::model::db::Db;
+use crate::presenter::{accounts, entrance as entrance_uc, service};
+
+const HELP: &str = r#"RSPanel command line
+
+Usage: rspanel <command> [arguments]
+
+Service
+  start | stop | restart     Control the rspanel systemd service
+  status                     Show service state, login URL and accounts
+  logs [-n LINES]            Show recent journal entries
+
+Account
+  password [USER]            Change a password (prompts twice; USER defaults to admin)
+  user list                  List accounts
+  user password [USER]       Same as `password`
+  user create USER           Create an extra account (prompts for a password)
+  user rename OLD NEW        Rename an account
+  totp disable [USER]        Disable two-factor authentication (recovery)
+
+Entrance
+  entrance show              Print the current secret entrance
+  entrance set PATH          Set a new entrance (updates the Nginx vhost too)
+  entrance rotate            Generate a new random entrance
+
+Other
+  info | default             Configuration, service state and login URL
+  version                    Print the panel version
+  help                       Show this help
+
+Password input: with a terminal you are prompted twice without echo. For
+scripting, pass --password VALUE or set RSPANEL_NEW_PASSWORD. Passwords are
+never printed. Changing a password or the entrance restarts the service so
+existing sessions are invalidated; add --no-restart to skip that.
+"#;
+
+pub async fn run(args: &[String]) -> anyhow::Result<()> {
+    let cmd = args[0].as_str();
+    let rest = &args[1..];
+
+    match cmd {
+        "help" | "--help" | "-h" => {
+            println!("{HELP}");
+            Ok(())
+        }
+        "version" | "--version" | "-v" => {
+            println!("rspanel {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "start" | "stop" | "restart" => {
+            let verb = match cmd {
+                "start" => "start",
+                "stop" => "stop",
+                _ => "restart",
+            };
+            service::panel_action(verb).await?;
+            println!("rspanel {verb} succeeded");
+            Ok(())
+        }
+        "status" | "info" | "default" => show_info(cmd == "info" || cmd == "default").await,
+        "logs" => logs(rest).await,
+        "password" => password(rest).await,
+        "user" => user(rest).await,
+        "totp" => totp(rest).await,
+        "entrance" => entrance(rest).await,
+        other => {
+            eprintln!("unknown command: {other}\n");
+            eprintln!("{HELP}");
+            std::process::exit(2);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// Positional arguments, skipping `--flag value` pairs. Only flags known to
+/// take a value consume the next argument; boolean flags stand alone.
+fn positionals(args: &[String]) -> Vec<String> {
+    const VALUE_FLAGS: &[&str] = &["--password"];
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            if VALUE_FLAGS.contains(&a.as_str()) {
+                skip = true;
+            }
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+/// `RSPANEL_CONFIG`, then `/etc/rspanel/rspanel.toml`, then `./rspanel.toml`.
+fn load_config() -> anyhow::Result<(PathBuf, Config)> {
+    let path = Config::resolve_path().ok_or_else(|| {
+        anyhow::anyhow!("no config file found (set RSPANEL_CONFIG=/etc/rspanel/rspanel.toml)")
+    })?;
+    let cfg = Config::load_file(&path)?;
+    Ok((path, cfg))
+}
+
+fn open_db(cfg: &Config) -> anyhow::Result<Db> {
+    let path = cfg.data_path("rspanel.sqlite");
+    if !path.exists() {
+        anyhow::bail!("panel database not found at {}", path.display());
+    }
+    Db::open(&path).map_err(Into::into)
+}
+
+/// Username argument or the single existing user.
+fn target_user(args: &[String], db: &Db) -> anyhow::Result<String> {
+    if let Some(u) = positionals(args).first() {
+        return Ok(u.clone());
+    }
+    let users = accounts::list(db)?;
+    match users.as_slice() {
+        [only] => Ok(only.username.clone()),
+        [] => anyhow::bail!("no user accounts exist yet; start the panel and create one"),
+        _ => anyhow::bail!("several accounts exist — pass the username explicitly"),
+    }
+}
+
+/// Restart the panel after a credential/config change unless the caller asked
+/// not to. Best effort: if systemd is unavailable we only warn.
+async fn restart_after_change(rest: &[String]) {
+    if has_flag(rest, "--no-restart") {
+        println!("note: --no-restart given; restart the service to apply the change");
+        return;
+    }
+    if !service::unit_active().await {
+        println!("note: rspanel service is not running; start it to apply the change");
+        return;
+    }
+    match service::panel_action("restart").await {
+        Ok(()) => println!("rspanel restarted"),
+        Err(e) => eprintln!("warning: could not restart rspanel: {e}"),
+    }
+}
+
+/// Read a new password: `--password`, `RSPANEL_NEW_PASSWORD`, or an interactive
+/// prompt (twice, no echo). Stdin piping is supported for scripting.
+fn read_new_password(args: &[String]) -> anyhow::Result<String> {
+    let pw = if let Some(p) = flag(args, "--password") {
+        p
+    } else if let Ok(p) = std::env::var("RSPANEL_NEW_PASSWORD") {
+        p
+    } else if std::io::stdin().is_terminal() {
+        let first = prompt_password("New password: ")?;
+        let second = prompt_password("Repeat password: ")?;
+        if first != second {
+            anyhow::bail!("passwords do not match");
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    accounts::validate_password(&pw)?;
+    Ok(pw)
+}
+
+fn prompt_password(prompt: &str) -> anyhow::Result<String> {
+    use std::io::{BufRead, BufReader};
+
+    let stdin = std::io::stdin();
+    let fd = 0;
+    let mut old = std::mem::MaybeUninit::<libc::termios>::uninit();
+    let have_termios = unsafe { libc::tcgetattr(fd, old.as_mut_ptr()) } == 0;
+    let old = if have_termios {
+        Some(unsafe { old.assume_init() })
+    } else {
+        None
+    };
+    if let Some(old) = old {
+        let mut noecho = old;
+        noecho.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &noecho) };
+    }
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let res = BufReader::new(stdin.lock()).read_line(&mut line);
+    if let Some(old) = old {
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &old) };
+        println!();
+    }
+    res?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+// ---------------------------------------------------------------- info
+
+async fn show_info(detailed: bool) -> anyhow::Result<()> {
+    let (path, cfg) = load_config()?;
+    let state = crate::model::cmd::run("systemctl", &["is-active", "rspanel"], crate::model::cmd::T)
+        .await
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    let enabled = crate::model::cmd::run("systemctl", &["is-enabled", "rspanel"], crate::model::cmd::T)
+        .await
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
+    let pid = crate::model::cmd::run(
+        "systemctl",
+        &["show", "-p", "MainPID", "--value", "rspanel"],
+        crate::model::cmd::T,
+    )
+    .await
+    .map(|o| o.stdout.trim().to_string())
+    .unwrap_or_default();
+
+    if detailed {
+        println!("RSPanel {}", env!("CARGO_PKG_VERSION"));
+        println!("config:   {}", path.display());
+        println!("data:     {}", cfg.data_dir);
+        println!("binary:   {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
+    }
+    println!(
+        "service:  {state}{}{}",
+        if enabled == "enabled" { ", enabled" } else { "" },
+        if pid.is_empty() || pid == "0" {
+            String::new()
+        } else {
+            format!(" (pid {pid})")
+        }
+    );
+    println!("bind:     {}", cfg.bind);
+    println!(
+        "entrance: {}",
+        cfg.entrance_path().unwrap_or_else(|| "(none — panel is at /)".into())
+    );
+    println!("url:      {}", entrance_uc::panel_url(&cfg));
+    if let Ok(db) = open_db(&cfg) {
+        for u in accounts::list(&db)? {
+            println!(
+                "account:  {} ({})",
+                u.username,
+                if u.totp_enabled { "TOTP on" } else { "TOTP off" }
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn logs(args: &[String]) -> anyhow::Result<()> {
+    let lines = flag(args, "-n")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(100);
+    print!("{}", service::panel_logs(lines).await?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- account
+
+async fn password(rest: &[String]) -> anyhow::Result<()> {
+    let (_, cfg) = load_config()?;
+    let db = open_db(&cfg)?;
+    let username = target_user(rest, &db)?;
+    let pw = read_new_password(rest)?;
+    accounts::reset_password(&db, &username, &pw)?;
+    db.audit(&username, "password_reset_cli", "")?;
+    println!("password updated for '{username}'");
+    restart_after_change(rest).await;
+    Ok(())
+}
+
+async fn user(rest: &[String]) -> anyhow::Result<()> {
+    let sub = rest.first().map(String::as_str).unwrap_or("list");
+    let args = if rest.is_empty() { rest } else { &rest[1..] };
+    match sub {
+        "list" => {
+            let (_, cfg) = load_config()?;
+            let db = open_db(&cfg)?;
+            let users = accounts::list(&db)?;
+            if users.is_empty() {
+                println!("no accounts yet");
+            }
+            for u in users {
+                println!(
+                    "{} (id {}, {})",
+                    u.username,
+                    u.id,
+                    if u.totp_enabled { "TOTP on" } else { "TOTP off" }
+                );
+            }
+            Ok(())
+        }
+        "password" | "passwd" | "reset" => password(args).await,
+        "rename" => {
+            let pos = positionals(args);
+            if pos.len() != 2 {
+                anyhow::bail!("usage: rspanel user rename OLD NEW");
+            }
+            let (_, cfg) = load_config()?;
+            let db = open_db(&cfg)?;
+            accounts::rename(&db, &pos[0], &pos[1])?;
+            db.audit(&pos[1], "user_renamed_cli", &format!("from {}", pos[0]))?;
+            println!("renamed '{}' to '{}'", pos[0], pos[1]);
+            Ok(())
+        }
+        "create" => {
+            let pos = positionals(args);
+            let username = pos
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("usage: rspanel user create USERNAME"))?;
+            let (_, cfg) = load_config()?;
+            let db = open_db(&cfg)?;
+            let pw = read_new_password(args)?;
+            accounts::create(&db, username, &pw)?;
+            db.audit(username, "user_created_cli", "")?;
+            println!("account '{username}' created");
+            Ok(())
+        }
+        other => anyhow::bail!("unknown user command: {other}\n{HELP}"),
+    }
+}
+
+async fn totp(rest: &[String]) -> anyhow::Result<()> {
+    match rest.first().map(String::as_str) {
+        Some("disable") => {
+            let args = &rest[1..];
+            let (_, cfg) = load_config()?;
+            let db = open_db(&cfg)?;
+            let username = target_user(args, &db)?;
+            let Some((user, _)) = db.find_user(&username)? else {
+                anyhow::bail!("user '{username}' not found");
+            };
+            if !user.totp_enabled {
+                println!("TOTP is already disabled for '{username}'");
+                return Ok(());
+            }
+            accounts::force_disable_totp(&db, &username)?;
+            db.audit(&username, "totp_disabled_cli", "")?;
+            println!("TOTP disabled for '{username}'");
+            restart_after_change(args).await;
+            Ok(())
+        }
+        _ => anyhow::bail!("usage: rspanel totp disable [USERNAME]"),
+    }
+}
+
+// ---------------------------------------------------------------- entrance
+
+async fn entrance(rest: &[String]) -> anyhow::Result<()> {
+    let sub = rest.first().map(String::as_str).unwrap_or("show");
+    let args = if rest.is_empty() { rest } else { &rest[1..] };
+    match sub {
+        "show" => {
+            let (_, cfg) = load_config()?;
+            println!(
+                "{}",
+                cfg.entrance_path().unwrap_or_else(|| "(none — panel is at /)".into())
+            );
+            println!("{}", entrance_uc::panel_url(&cfg));
+            Ok(())
+        }
+        "set" | "rotate" | "reset" => {
+            let new_entrance = if sub == "set" {
+                let pos = positionals(args);
+                let raw = pos
+                    .first()
+                    .ok_or_else(|| anyhow::anyhow!("usage: rspanel entrance set PATH"))?;
+                entrance_uc::normalize(raw)?
+            } else {
+                crate::model::config::random_entrance()
+            };
+            let (path, cfg) = load_config()?;
+            if cfg.entrance_path().as_deref() == Some(new_entrance.as_str()) {
+                println!("entrance is already {new_entrance}");
+                return Ok(());
+            }
+            let applied = entrance_uc::apply(&path, &cfg, &new_entrance, has_flag(args, "--force")).await?;
+            println!("entrance set to {}", applied.entrance);
+            println!("url: {}", applied.url);
+            restart_after_change(args).await;
+            Ok(())
+        }
+        other => anyhow::bail!("unknown entrance command: {other}\n{HELP}"),
+    }
+}

@@ -1,0 +1,12 @@
+//! View layer: the interfaces that expose the panel to the outside world.
+//!
+//! * `api` / `hosting_api` — HTTP handlers (request parsing, status codes,
+//!   response shaping). All logic lives in `presenter` or `model`.
+//! * `cli` — the `rspanel <command>` interface for the server shell.
+//!
+//! The static web UI under `web/` is the browser-side view of the same system.
+
+pub mod api;
+pub mod cli;
+pub mod hosting_api;
+pub mod http;

@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>RSPanel</title>
-<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-<link rel="stylesheet" href="assets/xterm.css">
-<link rel="stylesheet" href="assets/app.css">
+<link rel="icon" type="image/svg+xml" href="assets/css/favicon.svg">
+<link rel="stylesheet" href="assets/vendor/xterm.css">
+<link rel="stylesheet" href="assets/css/app.css">
 <script>
   // Apply the saved theme before first paint to avoid a flash.
   (function () {
@@ -22,12 +22,53 @@
 </head>
 <body>
 <div id="app"></div>
-<script src="assets/xterm.js"></script>
-<script src="assets/addon-fit.js"></script>
-<script src="assets/icons.js"></script>
-<script src="assets/core.js"></script>
-<script src="assets/views.js"></script>
-<script src="assets/views2.js"></script>
-<script src="assets/views3.js"></script>
+<!-- vendor -->
+<script src="assets/vendor/xterm.js"></script>
+<script src="assets/vendor/addon-fit.js"></script>
+<!-- model -->
+<script src="assets/model/format.js"></script>
+<script src="assets/model/api.js"></script>
+<script src="assets/model/store.js"></script>
+<!-- view -->
+<script src="assets/view/icons.js"></script>
+<script src="assets/view/dom.js"></script>
+<script src="assets/view/ui.js"></script>
+<script src="assets/view/chart.js"></script>
+<script src="assets/view/theme.js"></script>
+<script src="assets/view/auth.js"></script>
+<script src="assets/view/shell.js"></script>
+<script src="assets/view/pages/dashboard.js"></script>
+<script src="assets/view/pages/domains.js"></script>
+<script src="assets/view/pages/docker.js"></script>
+<script src="assets/view/pages/apps.js"></script>
+<script src="assets/view/pages/files.js"></script>
+<script src="assets/view/pages/terminal.js"></script>
+<script src="assets/view/pages/audit.js"></script>
+<script src="assets/view/pages/settings.js"></script>
+<script src="assets/view/pages/sites.js"></script>
+<script src="assets/view/pages/ssl.js"></script>
+<script src="assets/view/pages/services.js"></script>
+<script src="assets/view/pages/databases.js"></script>
+<script src="assets/view/pages/cron.js"></script>
+<script src="assets/view/pages/firewall.js"></script>
+<script src="assets/view/pages/ftp.js"></script>
+<!-- presenter -->
+<script src="assets/presenter/routes.js"></script>
+<script src="assets/presenter/pages/dashboard.js"></script>
+<script src="assets/presenter/pages/domains.js"></script>
+<script src="assets/presenter/pages/docker.js"></script>
+<script src="assets/presenter/pages/apps.js"></script>
+<script src="assets/presenter/pages/files.js"></script>
+<script src="assets/presenter/pages/terminal.js"></script>
+<script src="assets/presenter/pages/audit.js"></script>
+<script src="assets/presenter/pages/settings.js"></script>
+<script src="assets/presenter/pages/sites.js"></script>
+<script src="assets/presenter/pages/ssl.js"></script>
+<script src="assets/presenter/pages/services.js"></script>
+<script src="assets/presenter/pages/databases.js"></script>
+<script src="assets/presenter/pages/cron.js"></script>
+<script src="assets/presenter/pages/firewall.js"></script>
+<script src="assets/presenter/pages/ftp.js"></script>
+<script src="assets/presenter/boot.js"></script>
 </body>
 </html>

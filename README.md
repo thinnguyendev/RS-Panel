@@ -259,36 +259,78 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Metrics history is ~72h at 5s resolution (configurable via `monitor_retention`).
 - Caddy integration is optional; on Nginx hosts it simply shows as not installed.
 
-## Layout
+## Architecture (MVP)
+
+The codebase is split into three explicit layers, both in the Rust backend and in
+the static web UI. The rule is simple: **model** knows data and the host OS,
+**view** knows how to present and parse, **presenter** knows what should happen.
+
+### Backend (`src/`)
 
 ```
 src/
-  main.rs        routes, entrance mounting, startup, security headers/CSRF
-  api.rs         HTTP handlers, auth, docker, apps, files, system
-  hosting_api.rs handlers for sites/SSL/services/databases/cron/firewall/FTP
-  auth.rs        sessions, Argon2, TOTP, cookies, Origin check
-  config.rs      config, hosting/mysql sections, entrance path helpers
-  db.rs          SQLite schema + queries
-  cmd.rs         async command runner with timeout and stdin
-  hosting/mod.rs Nginx vhost import/render/validate + managed sites
-  ssl.rs         acme.sh issue/install/list, certificate parsing
-  services.rs    systemd unit management (allow-list)
-  databases.rs   MariaDB/PostgreSQL list/create/drop/backup
-  cron.rs        root crontab parse/validate/add/delete
-  firewall.rs    UFW status/add/delete (IPv4+IPv6 pairs)
-  ftp.rs         Pure-FTPd account management
-  caddy.rs       optional Caddyfile generation + reload
-  monitor.rs     domain/DNS/HTTP/TLS checker
-  sysmon.rs      system sampler + live broadcast
-  docker.rs      Docker Engine API client + compose wrapper
-  files.rs       sandboxed filesystem API
-  terminal.rs    PTY WebSocket + metrics WebSocket
-web/             panel UI (no build step)
-docs/            screenshots (example.com demo data)
-deploy/          rspanel.service, install.sh
+  main.rs            entry point: CLI dispatch, startup, routing, entrance mount
+  model/             entities, persistence and OS integrations — no HTTP
+    config.rs          config file, hosting/mysql sections, entrance helpers
+    db.rs              SQLite schema + queries
+    auth.rs            sessions, Argon2, TOTP, password policy, rate limit
+    cmd.rs             async command runner (timeouts, stdin)
+    hosting/mod.rs     Nginx vhost import/render/validate + managed sites
+    ssl.rs             acme.sh issue/install/list, certificate parsing
+    services.rs        systemd unit management (allow-list)
+    databases.rs       MariaDB/PostgreSQL list/create/drop/backup
+    cron.rs            root crontab parse/validate/add/delete
+    firewall.rs        UFW status/add/delete (IPv4+IPv6 pairs)
+    ftp.rs             Pure-FTPd account management
+    caddy.rs           optional Caddyfile generation + reload
+    monitor.rs         domain/DNS/HTTP/TLS checker
+    sysmon.rs          system sampler + live broadcast
+    docker.rs          Docker Engine API client + compose wrapper
+    files.rs           sandboxed filesystem API
+    terminal.rs        PTY WebSocket + metrics WebSocket
+  presenter/         use-cases shared by every interface
+    auth.rs            bootstrap, login (rate limit + TOTP), logout
+    accounts.rs        create/rename/password changes, TOTP lifecycle
+    entrance.rs        show/set/rotate the secret entrance + Nginx sync
+    service.rs         start/stop/restart/status/logs of the panel unit
+  view/              interfaces that expose the panel
+    http.rs            cookies, `AuthUser` extractor, client IP, Origin guard
+    api.rs             HTTP handlers (auth, docker, apps, files, system)
+    hosting_api.rs     HTTP handlers (sites, SSL, services, databases, ...)
+    cli.rs             `rspanel <command>` shell interface
 ```
 
-Run tests with `cargo test`.
+The HTTP handlers and the CLI are thin views: they parse arguments, call a
+presenter and render the result (JSON or terminal output). Business rules — for
+example password policy, entrance validation, Nginx rollback — live once in the
+presenter/model layer, so the web UI and the CLI can never drift apart.
+
+### Frontend (`web/assets/`)
+
+```
+web/assets/
+  vendor/            xterm + fit addon (unmodified)
+  css/               app.css, favicon.svg
+  model/             API client, app state, formatters — no DOM writes
+    api.js             base path, fetch/WebSocket URLs, GET/POST/PUT/DEL
+    store.js           global state, cleanup registry, live handles
+    format.js          byte/time/percent formatters, HTML escaping
+  view/              pure rendering and DOM helpers — no API calls
+    dom.js             $, $$, debounce, initials
+    ui.js              badges, empty/loading/error blocks, toasts, modals
+    chart.js           canvas chart rendering + tooltip
+    theme.js           light/dark/auto theme handling
+    icons.js           SVG icon set
+    auth.js, shell.js  auth-screen and app-shell markup
+    pages/*.js         one HTML template module per page
+  presenter/         page controllers: fetch via model, render via view
+    boot.js            startup, routing, health polling, shell lifecycle
+    routes.js          route registry and navigation groups
+    pages/*.js         one controller per page (events + local state)
+```
+
+Classic scripts share one global scope (no bundler, no build step); `web/index.html`
+loads them in dependency order. Run tests with `cargo test`.
 
 ## License
 

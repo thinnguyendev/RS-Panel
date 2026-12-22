@@ -1,25 +1,6 @@
-mod api;
-mod auth;
-mod caddy;
-mod cli;
-mod cmd;
-mod config;
-mod cron;
-mod databases;
-mod db;
-mod docker;
-mod err;
-mod files;
-mod firewall;
-mod ftp;
-mod hosting;
-mod hosting_api;
-mod monitor;
-mod realtime;
-mod services;
-mod ssl;
-mod sysmon;
-mod terminal;
+mod model;
+mod presenter;
+mod view;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -32,8 +13,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::config::{AppState, Config};
-use crate::err::Res;
+use crate::model::config::{AppState, Config};
+use crate::model::err::Res;
 use axum::extract::State;
 use axum::response::IntoResponse;
 
@@ -42,7 +23,7 @@ async fn main() -> anyhow::Result<()> {
     // `rspanel <command>` runs the CLI; no arguments starts the server.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if !argv.is_empty() {
-        return cli::run(&argv).await;
+        return view::cli::run(&argv).await;
     }
 
     // rustls needs a process-wide crypto provider because we use no-provider features.
@@ -63,11 +44,11 @@ async fn main() -> anyhow::Result<()> {
     // Background tasks.
     {
         let s = state.clone();
-        tokio::spawn(async move { sysmon::run(s).await });
+        tokio::spawn(async move { model::sysmon::run(s).await });
     }
     {
         let s = state.clone();
-        tokio::spawn(async move { monitor::run(s).await });
+        tokio::spawn(async move { model::monitor::run(s).await });
     }
 
     let app = router(state.clone());
@@ -113,110 +94,110 @@ async fn shutdown_signal() {
     }
 }
 
-fn router(state: config::State) -> Router {
+fn router(state: crate::model::config::State) -> Router {
     // Public auth endpoints: rate limit / brute force handled in the handler.
     let public = Router::new()
-        .route("/auth/status", get(api::auth_status))
-        .route("/auth/bootstrap", post(api::bootstrap))
-        .route("/auth/login", post(api::login))
-        .route("/auth/logout", post(api::logout))
+        .route("/auth/status", get(view::api::auth_status))
+        .route("/auth/bootstrap", post(view::api::bootstrap))
+        .route("/auth/login", post(view::api::login))
+        .route("/auth/logout", post(view::api::logout))
         .with_state(state.clone());
     let api = Router::new()
         // auth (protected)
-        .route("/auth/me", get(api::me))
-        .route("/auth/password", post(api::change_password))
-        .route("/auth/totp/setup", post(api::totp_setup))
-        .route("/auth/totp/enable", post(api::totp_enable))
-        .route("/auth/totp/disable", post(api::totp_disable))
+        .route("/auth/me", get(view::api::me))
+        .route("/auth/password", post(view::api::change_password))
+        .route("/auth/totp/setup", post(view::api::totp_setup))
+        .route("/auth/totp/enable", post(view::api::totp_enable))
+        .route("/auth/totp/disable", post(view::api::totp_disable))
         // system
-        .route("/health", get(api::health))
-        .route("/system", get(api::system_info))
-        .route("/metrics", get(api::metrics))
-        .route("/processes", get(api::processes))
+        .route("/health", get(view::api::health))
+        .route("/system", get(view::api::system_info))
+        .route("/metrics", get(view::api::metrics))
+        .route("/processes", get(view::api::processes))
         // docker
-        .route("/docker/status", get(api::docker_status))
-        .route("/docker/containers", get(api::docker_containers))
-        .route("/docker/containers/{id}/action/{action}", post(api::docker_action))
-        .route("/docker/containers/{id}/logs", get(api::docker_logs))
-        .route("/docker/containers/{id}/stats", get(api::docker_stats))
+        .route("/docker/status", get(view::api::docker_status))
+        .route("/docker/containers", get(view::api::docker_containers))
+        .route("/docker/containers/{id}/action/{action}", post(view::api::docker_action))
+        .route("/docker/containers/{id}/logs", get(view::api::docker_logs))
+        .route("/docker/containers/{id}/stats", get(view::api::docker_stats))
         // apps
-        .route("/apps", get(api::list_apps).post(api::create_app))
-        .route("/apps/{name}", axum::routing::delete(api::delete_app).put(api::update_app))
-        .route("/apps/{name}/action", post(api::app_action))
-        .route("/apps/{name}/compose", get(api::get_app_compose))
+        .route("/apps", get(view::api::list_apps).post(view::api::create_app))
+        .route("/apps/{name}", axum::routing::delete(view::api::delete_app).put(view::api::update_app))
+        .route("/apps/{name}/action", post(view::api::app_action))
+        .route("/apps/{name}/compose", get(view::api::get_app_compose))
         // domains
-        .route("/domains", get(api::list_domains).post(api::add_domain))
+        .route("/domains", get(view::api::list_domains).post(view::api::add_domain))
         .route(
             "/domains/{id}",
-            axum::routing::put(api::update_domain).delete(api::delete_domain),
+            axum::routing::put(view::api::update_domain).delete(view::api::delete_domain),
         )
-        .route("/domains/{id}/history", get(api::domain_history))
-        .route("/domains/{id}/check", post(api::check_domain))
+        .route("/domains/{id}/history", get(view::api::domain_history))
+        .route("/domains/{id}/check", post(view::api::check_domain))
         // caddy
-        .route("/caddy/status", get(api::caddy_status))
-        .route("/caddy/sync", post(api::caddy_sync))
+        .route("/caddy/status", get(view::api::caddy_status))
+        .route("/caddy/sync", post(view::api::caddy_sync))
         // hosting: sites, SSL, services, databases, cron, firewall, FTP
-        .route("/sites", get(hosting_api::list_sites).post(hosting_api::create_site))
-        .route("/sites/sync", post(hosting_api::nginx_sync))
-        .route("/sites/logs/{name}", get(hosting_api::site_logs))
+        .route("/sites", get(view::hosting_api::list_sites).post(view::hosting_api::create_site))
+        .route("/sites/sync", post(view::hosting_api::nginx_sync))
+        .route("/sites/logs/{name}", get(view::hosting_api::site_logs))
         .route(
             "/sites/{name}",
-            axum::routing::put(hosting_api::update_site).delete(hosting_api::delete_site),
+            axum::routing::put(view::hosting_api::update_site).delete(view::hosting_api::delete_site),
         )
-        .route("/sites/{name}/ssl/issue", post(hosting_api::issue_cert))
-        .route("/sites/{name}/ssl/cert", post(hosting_api::upload_cert))
-        .route("/nginx/status", get(hosting_api::nginx_status))
-        .route("/ssl", get(hosting_api::ssl_overview))
-        .route("/ssl/renew", post(hosting_api::renew_certs))
-        .route("/services", get(hosting_api::list_services))
-        .route("/services/{name}/status", get(hosting_api::service_status))
-        .route("/services/{name}/action/{action}", post(hosting_api::service_action))
-        .route("/databases", get(hosting_api::list_databases))
-        .route("/databases/backups", get(hosting_api::db_backups))
-        .route("/databases/mysql", post(hosting_api::create_mysql_db))
+        .route("/sites/{name}/ssl/issue", post(view::hosting_api::issue_cert))
+        .route("/sites/{name}/ssl/cert", post(view::hosting_api::upload_cert))
+        .route("/nginx/status", get(view::hosting_api::nginx_status))
+        .route("/ssl", get(view::hosting_api::ssl_overview))
+        .route("/ssl/renew", post(view::hosting_api::renew_certs))
+        .route("/services", get(view::hosting_api::list_services))
+        .route("/services/{name}/status", get(view::hosting_api::service_status))
+        .route("/services/{name}/action/{action}", post(view::hosting_api::service_action))
+        .route("/databases", get(view::hosting_api::list_databases))
+        .route("/databases/backups", get(view::hosting_api::db_backups))
+        .route("/databases/mysql", post(view::hosting_api::create_mysql_db))
         .route(
             "/databases/mysql/{name}",
-            axum::routing::delete(hosting_api::drop_mysql_db),
+            axum::routing::delete(view::hosting_api::drop_mysql_db),
         )
-        .route("/databases/mysql/{name}/backup", post(hosting_api::backup_mysql_db))
-        .route("/databases/postgres", post(hosting_api::create_pg_db))
+        .route("/databases/mysql/{name}/backup", post(view::hosting_api::backup_mysql_db))
+        .route("/databases/postgres", post(view::hosting_api::create_pg_db))
         .route(
             "/databases/postgres/{name}",
-            axum::routing::delete(hosting_api::drop_pg_db),
+            axum::routing::delete(view::hosting_api::drop_pg_db),
         )
-        .route("/databases/postgres/{name}/backup", post(hosting_api::backup_pg_db))
-        .route("/cron", get(hosting_api::list_cron).post(hosting_api::create_cron))
-        .route("/cron", axum::routing::delete(hosting_api::delete_cron))
-        .route("/firewall", get(hosting_api::firewall_status))
-        .route("/firewall/rules", post(hosting_api::firewall_add_rule))
+        .route("/databases/postgres/{name}/backup", post(view::hosting_api::backup_pg_db))
+        .route("/cron", get(view::hosting_api::list_cron).post(view::hosting_api::create_cron))
+        .route("/cron", axum::routing::delete(view::hosting_api::delete_cron))
+        .route("/firewall", get(view::hosting_api::firewall_status))
+        .route("/firewall/rules", post(view::hosting_api::firewall_add_rule))
         .route(
             "/firewall/rules/{number}",
-            axum::routing::delete(hosting_api::firewall_delete_rule),
+            axum::routing::delete(view::hosting_api::firewall_delete_rule),
         )
-        .route("/firewall/toggle", post(hosting_api::firewall_toggle))
-        .route("/ftp", get(hosting_api::list_ftp).post(hosting_api::create_ftp))
-        .route("/ftp/{login}/password", post(hosting_api::ftp_password))
-        .route("/ftp/{login}", axum::routing::delete(hosting_api::delete_ftp))
+        .route("/firewall/toggle", post(view::hosting_api::firewall_toggle))
+        .route("/ftp", get(view::hosting_api::list_ftp).post(view::hosting_api::create_ftp))
+        .route("/ftp/{login}/password", post(view::hosting_api::ftp_password))
+        .route("/ftp/{login}", axum::routing::delete(view::hosting_api::delete_ftp))
         // files
-        .route("/files/list", get(api::files_list))
-        .route("/files/tree", get(api::files_tree_route))
-        .route("/files/read", get(api::files_read))
-        .route("/files/write", post(api::files_write))
-        .route("/files/mkdir", post(api::files_mkdir))
-        .route("/files/delete", post(api::files_delete))
-        .route("/files/rename", post(api::files_rename))
-        .route("/files/chmod", post(api::files_chmod))
-        .route("/files/copy", post(api::files_copy))
-        .route("/files/download", get(api::files_download))
-        .route("/files/upload", post(api::files_upload))
+        .route("/files/list", get(view::api::files_list))
+        .route("/files/tree", get(view::api::files_tree_route))
+        .route("/files/read", get(view::api::files_read))
+        .route("/files/write", post(view::api::files_write))
+        .route("/files/mkdir", post(view::api::files_mkdir))
+        .route("/files/delete", post(view::api::files_delete))
+        .route("/files/rename", post(view::api::files_rename))
+        .route("/files/chmod", post(view::api::files_chmod))
+        .route("/files/copy", post(view::api::files_copy))
+        .route("/files/download", get(view::api::files_download))
+        .route("/files/upload", post(view::api::files_upload))
         // audit
-        .route("/audit", get(api::audit_list))
+        .route("/audit", get(view::api::audit_list))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state.clone());
 
     let ws = Router::new()
-        .route("/metrics", get(api::ws_metrics))
-        .route("/terminal", get(api::ws_terminal))
+        .route("/metrics", get(view::api::ws_metrics))
+        .route("/terminal", get(view::api::ws_terminal))
         .with_state(state.clone());
 
     let public = public.layer(DefaultBodyLimit::max(1024 * 1024));
@@ -276,7 +257,7 @@ fn router(state: config::State) -> Router {
 /// Adds strict security headers. The SPA is self-contained, so we do not need
 /// any inline or remote script except the blob data we generate for terminal.
 async fn security_headers(
-    State(st): State<config::State>,
+    State(st): State<crate::model::config::State>,
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
@@ -285,7 +266,7 @@ async fn security_headers(
     let method = req.method().clone();
     if is_api
         && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS)
-        && !crate::auth::origin_ok(req.headers(), st.cfg.allowed_origin.as_deref())
+        && !crate::view::http::origin_ok(req.headers(), st.cfg.allowed_origin.as_deref())
     {
         return (axum::http::StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
     }

@@ -1,0 +1,709 @@
+//! Nginx site management (the pieces aaPanel used for "Websites").
+//!
+//! Sites are persisted in a small JSON index; Nginx vhosts are generated from
+//! it. Existing aaPanel vhosts are imported on first run and are only rewritten
+//! when the site is edited through RSPanel.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::model::config::{HostingCfg, State};
+use crate::model::err::{AppError, Res};
+
+const T: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Site {
+    pub name: String,
+    pub root: String,
+    /// "static", "php", "proxy" or "redirect"
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub proxy_target: String,
+    #[serde(default)]
+    pub php_version: String,
+    #[serde(default)]
+    pub redirect_url: String,
+    #[serde(default)]
+    pub ssl: bool,
+    /// "acme" (Let's Encrypt), "custom", "letsencrypt_manual" or "none"
+    #[serde(default)]
+    pub ssl_mode: String,
+    /// Domains served by this site (the site name is always included).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Extra raw Nginx snippet included inside the server block.
+    #[serde(default)]
+    pub extra: String,
+    /// True when this site was created/taken over by RSPanel.
+    #[serde(default)]
+    pub managed: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+fn default_kind() -> String {
+    "static".into()
+}
+
+fn hosting(state: &State) -> Res<&HostingCfg> {
+    state
+        .cfg
+        .hosting
+        .as_ref()
+        .ok_or_else(|| AppError::new(StatusCode::NOT_IMPLEMENTED, "hosting integration is not configured"))
+}
+
+pub fn hosting_public_ip(state: &State) -> Option<IpAddr> {
+    state.cfg.public_ip()
+}
+
+fn valid_domain(d: &str) -> bool {
+    crate::model::caddy::valid_host(d) || d.parse::<IpAddr>().is_ok()
+}
+
+fn norm_domain(d: &str) -> String {
+    d.trim().to_lowercase()
+}
+
+fn bool_of(v: &Option<String>) -> bool {
+    matches!(v.as_deref(), Some("1") | Some("true") | Some("yes") | Some("on"))
+}
+
+/// Very small parser for the aaPanel vhost style: returns the server_name,
+/// root and whether SSL/proxy/PHP directives are present.
+#[derive(Debug, Default)]
+struct VhostScan {
+    domains: Vec<String>,
+    root: String,
+    ssl: bool,
+    proxy: bool,
+    php: String,
+    aliases_comment: bool,
+}
+
+fn scan_vhost(content: &str) -> VhostScan {
+    let mut s = VhostScan::default();
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("server_name ") {
+            for d in rest.trim_end_matches(';').split_whitespace() {
+                if valid_domain(d) && d != "_" {
+                    s.domains.push(d.to_string());
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("root ") {
+            if s.root.is_empty() {
+                s.root = rest.trim_end_matches(';').trim_matches('"').to_string();
+            }
+        } else if t.starts_with("ssl_certificate ") {
+            s.ssl = true;
+        } else if t.starts_with("proxy_pass ") {
+            s.proxy = true;
+        } else if t.contains("fastcgi_pass") && t.contains("/php-cgi-") {
+            if let Some(rest) = t.split("/php-cgi-").nth(1) {
+                let v: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                if !v.is_empty() {
+                    s.php = v;
+                }
+            }
+        }
+    }
+    s
+}
+
+fn read_meta(state: &State) -> Res<Vec<Site>> {
+    let path = state.cfg.data_path("sites.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<Vec<Site>>(&text).map_err(|e| AppError::from(anyhow::anyhow!("sites.json: {e}")))
+}
+
+fn write_meta(state: &State, sites: &[Site]) -> Res<()> {
+    let path = state.cfg.data_path("sites.json");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(sites)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Import existing vhost files the first time the panel runs, so the pre-existing
+/// websites (created by aaPanel) show up and can be managed.
+pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
+    let h = hosting(state)?;
+    let mut sites = read_meta(state)?;
+    let dir = Path::new(&h.vhost_dir);
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(sites);
+    };
+    let mut changed = false;
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|e| e == "conf").unwrap_or(false))
+        .filter(|p| {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            !name.starts_with("0.")
+                && name != "zz-rspanel.conf"
+                && !name.starts_with("phpmyadmin")
+                && !name.starts_with("phpfpm")
+                && !name.starts_with("waf2")
+                && !name.starts_with("ipssl")
+                && !name.starts_with("well-known")
+        })
+        .collect();
+    files.sort();
+    for file in files {
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let scan = scan_vhost(&content);
+        let name = scan
+            .domains
+            .first()
+            .cloned()
+            .or_else(|| file.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()));
+        let Some(name) = name else { continue };
+        if sites.iter().any(|s| s.name == name) {
+            continue;
+        }
+        if !valid_domain(&name) {
+            continue;
+        }
+        let aliases: Vec<String> = scan.domains.iter().filter(|d| **d != name).cloned().collect();
+        let kind = if scan.proxy {
+            "proxy".to_string()
+        } else if !scan.php.is_empty()
+            || content.contains("enable-php-")
+            || content.contains("location ~ [^/]\\.php")
+            || content.contains(".php(/|$)")
+        {
+            "php".to_string()
+        } else {
+            "static".to_string()
+        };
+        let ssl_mode = if scan.ssl { "acme".to_string() } else { "none".to_string() };
+        let panel_managed = content.contains("Managed by RSPanel");
+        sites.push(Site {
+            name,
+            root: scan.root,
+            kind,
+            proxy_target: String::new(),
+            php_version: scan.php,
+            redirect_url: String::new(),
+            ssl: scan.ssl,
+            ssl_mode,
+            aliases,
+            extra: String::new(),
+            managed: panel_managed,
+            created_at: crate::model::db::now(),
+        });
+        changed = true;
+    }
+    // Drop imported entries whose vhost is gone (e.g. renamed or removed by hand).
+    let before = sites.len();
+    sites.retain(|s| s.name != "zz-rspanel" && (s.managed || vhost_path(h, &s.name).exists()));
+    if sites.len() != before {
+        changed = true;
+    }
+    if changed {
+        write_meta(state, &sites)?;
+    }
+    Ok(sites)
+}
+
+fn find_site(state: &State, name: &str) -> Res<Option<Site>> {
+    let name = norm_domain(name);
+    Ok(sync_existing(state)?.into_iter().find(|s| s.name == name))
+}
+
+fn cert_dir(h: &HostingCfg, name: &str) -> PathBuf {
+    Path::new(&h.cert_dir).join(name)
+}
+
+fn vhost_path(h: &HostingCfg, name: &str) -> PathBuf {
+    Path::new(&h.vhost_dir).join(format!("{name}.conf"))
+}
+
+fn php_include(h: &HostingCfg, version: &str) -> String {
+    if version.is_empty() {
+        h.php_include.clone()
+    } else {
+        format!("enable-php-{version}.conf")
+    }
+}
+
+/// Render a complete vhost for the site. Static/PHP/proxy/redirect modes.
+pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
+    let h = hosting(state)?;
+    if !valid_domain(&site.name) {
+        return Err(AppError::bad("invalid site name"));
+    }
+    let mut out = String::new();
+    out.push_str("# Managed by RSPanel — edits made here are overwritten.\n\n");
+
+    let mut domains = vec![site.name.clone()];
+    for a in &site.aliases {
+        if valid_domain(a) && !domains.contains(a) {
+            domains.push(a.clone());
+        }
+    }
+    let server_names = domains.join(" ");
+
+    // HTTP -> HTTPS redirect server, with ACME challenge passthrough.
+    if site.ssl && site.ssl_mode != "none" {
+        out.push_str("server {\n    listen 80;\n");
+        out.push_str(&format!("    server_name {server_names};\n"));
+        out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        root ");
+        out.push_str(&site.root);
+        out.push_str(";\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
+        out.push_str("    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n");
+    } else {
+        out.push_str("server {\n    listen 80;\n    listen [::]:80;\n");
+        out.push_str(&format!("    server_name {server_names};\n"));
+        out.push_str(&format!("    root {};\n", site.root));
+        out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
+        out.push_str("    index index.html index.htm index.php;\n\n");
+        out.push_str(&render_locations(site));
+        out.push_str(&render_headers(&site.name));
+        out.push_str("}\n\n");
+    }
+
+    if site.ssl && site.ssl_mode != "none" {
+        let cert = cert_dir(h, &site.name);
+        let cert_file = cert.join("fullchain.pem");
+        let key_file = cert.join("privkey.pem");
+        out.push_str("# SSL site\n");
+        out.push_str("server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
+        out.push_str(&format!("    server_name {server_names};\n"));
+        out.push_str(&format!("    root {};\n", site.root));
+        out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
+        out.push_str(&format!("    ssl_certificate {};\n", cert_file.display()));
+        out.push_str(&format!("    ssl_certificate_key {};\n", key_file.display()));
+        out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
+        out.push_str("    ssl_prefer_server_ciphers on;\n");
+        out.push_str("    ssl_session_cache shared:SSL:10m;\n");
+        out.push_str("    ssl_session_timeout 10m;\n");
+        out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n");
+        out.push_str("    index index.html index.htm index.php;\n\n");
+        out.push_str(&render_locations(site));
+        out.push_str(&render_headers(&site.name));
+        out.push_str("}\n");
+    }
+    Ok(out)
+}
+
+fn render_locations(site: &Site) -> String {
+    let mut out = String::new();
+    // Block dotfiles and sensitive files in every mode.
+    out.push_str("    location ~ /\\.(?!well-known) {\n        deny all;\n    }\n");
+    out.push_str("    location ~* \\.(env|ini|log|sql|bak|old|swp|git|svn)$ {\n        deny all;\n    }\n\n");
+    match site.kind.as_str() {
+        "php" => {
+            out.push_str("    # PHP-FPM\n");
+            out.push_str("    location ~ [^/]\\.php(/|$) {\n        try_files $uri =404;\n");
+            out.push_str(&format!("        fastcgi_pass unix:/tmp/php-cgi-{}.sock;\n", if site.php_version.is_empty() { "84" } else { &site.php_version }));
+            out.push_str("        fastcgi_index index.php;\n        include fastcgi_params;\n");
+            out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        include pathinfo.conf;\n    }\n");
+            out.push_str("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n");
+        }
+        "proxy" => {
+            out.push_str("    location / {\n");
+            out.push_str(&format!("        proxy_pass {};\n", site.proxy_target));
+            out.push_str("        proxy_http_version 1.1;\n");
+            out.push_str("        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n");
+            out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n");
+            out.push_str("        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $connection_upgrade;\n");
+            out.push_str("        proxy_read_timeout 120s;\n        proxy_send_timeout 120s;\n        proxy_buffering off;\n    }\n");
+        }
+        "redirect" => {
+            out.push_str(&format!("    location / {{\n        return 301 {};\n    }}\n", site.redirect_url));
+        }
+        _ => {
+            out.push_str("    location / {\n        try_files $uri $uri/ =404;\n    }\n");
+        }
+    }
+    if !site.extra.trim().is_empty() {
+        out.push_str("\n    # Extra configuration\n");
+        out.push_str(site.extra.trim());
+        out.push('\n');
+    }
+    out.push('\n');
+    out
+}
+
+fn render_headers(name: &str) -> String {
+    format!("    access_log /www/wwwlogs/{name}.log;\n    error_log /www/wwwlogs/{name}.error.log;\n")
+}
+
+pub fn validate_site_input(site: &Site) -> Res<()> {
+    if !valid_domain(&site.name) {
+        return Err(AppError::bad("invalid site name"));
+    }
+    if site.root.is_empty() || !site.root.starts_with('/') {
+        return Err(AppError::bad("root must be an absolute path"));
+    }
+    if site.aliases.len() > 50 {
+        return Err(AppError::bad("too many aliases"));
+    }
+    for a in &site.aliases {
+        if !valid_domain(a) {
+            return Err(AppError::bad(format!("invalid alias: {a}")));
+        }
+    }
+    match site.kind.as_str() {
+        "php" => {
+            if !site.php_version.is_empty()
+                && !site.php_version.chars().all(|c| c.is_ascii_digit())
+            {
+                return Err(AppError::bad("invalid PHP version"));
+            }
+        }
+        "proxy" => {
+            if !crate::model::caddy::valid_upstream(&site.proxy_target) {
+                return Err(AppError::bad("invalid proxy target (expected host:port)"));
+            }
+        }
+        "redirect" => {
+            if !(site.redirect_url.starts_with("http://") || site.redirect_url.starts_with("https://")) {
+                return Err(AppError::bad("redirect URL must start with http:// or https://"));
+            }
+        }
+        "static" => {}
+        _ => return Err(AppError::bad("unknown site kind")),
+    }
+    if !site.extra.is_empty() {
+        // Never let extra config close the server block or inject includes.
+        for line in site.extra.lines() {
+            let t = line.trim();
+            if t.starts_with('}') || t.contains("include ") && !t.starts_with('#') {
+                return Err(AppError::bad("extra configuration may not contain include or closing braces"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write the vhost and validate the *full* Nginx configuration with the new
+/// file in place. Nginx keeps serving its loaded configuration until a reload,
+/// so a rejected file is rolled back immediately and never becomes live.
+pub async fn write_vhost(state: &State, site: &Site) -> Res<()> {
+    let h = hosting(state)?;
+    validate_site_input(site)?;
+    let content = render_vhost(state, site)?;
+    let path = vhost_path(h, &site.name);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let previous = tokio::fs::read(&path).await.ok();
+    tokio::fs::write(&path, &content).await?;
+    let test = crate::model::cmd::run(&h.nginx_bin, &["-t", "-c", &h.nginx_conf], T).await?;
+    if !test.success {
+        match previous {
+            Some(bytes) => { let _ = tokio::fs::write(&path, bytes).await; }
+            None => { let _ = tokio::fs::remove_file(&path).await; }
+        }
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            format!("Nginx rejected the site configuration: {}", test.error_text()),
+        ));
+    }
+    Ok(())
+}
+
+/// Kept as an alias for callers that want the checked behaviour; writing is
+/// always validated now.
+pub async fn write_vhost_checked(state: &State, site: &Site) -> Res<()> {
+    write_vhost(state, site).await
+}
+
+/// Create a self-signed certificate when SSL is turned on but no certificate
+/// exists yet, so the Nginx configuration stays valid until Let's Encrypt is issued.
+pub async fn ensure_cert_placeholder(state: &State, site: &Site) -> Res<()> {
+    let h = hosting(state)?;
+    let dir = cert_dir(h, &site.name);
+    if dir.join("fullchain.pem").exists() && dir.join("privkey.pem").exists() {
+        return Ok(());
+    }
+    crate::model::ssl::ensure_self_signed(&dir, &site.name).await
+}
+
+pub async fn remove_vhost(state: &State, name: &str) -> Res<()> {
+    let h = hosting(state)?;
+    let path = vhost_path(h, name);
+    if tokio::fs::metadata(&path).await.is_ok() {
+        tokio::fs::remove_file(&path).await?;
+    }
+    Ok(())
+}
+
+pub async fn nginx_test(state: &State) -> Res<String> {
+    let h = hosting(state)?;
+    let out = crate::model::cmd::run(&h.nginx_bin, &["-t", "-c", &h.nginx_conf], T).await?;
+    let msg = format!("{}{}", out.stdout, out.stderr);
+    if out.success {
+        Ok(msg)
+    } else {
+        Err(AppError::new(StatusCode::BAD_REQUEST, format!("nginx -t failed: {}", out.error_text())))
+    }
+}
+
+pub async fn nginx_reload(state: &State) -> Res<()> {
+    let h = hosting(state)?;
+    // Validate first so a bad vhost never takes the server down.
+    nginx_test(state).await?;
+    let out = crate::model::cmd::run(&h.nginx_bin, &["-s", "reload", "-c", &h.nginx_conf], T).await?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            StatusCode::BAD_GATEWAY,
+            format!("nginx reload failed: {}", out.error_text()),
+        ))
+    }
+}
+
+pub async fn list_sites(state: &State) -> Res<Vec<Site>> {
+    let sites = sync_existing(state)?;
+    Ok(sites)
+}
+
+pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Res<Site> {
+    let h = hosting(state)?;
+    site.name = norm_domain(&site.name);
+    site.root = if site.root.trim().is_empty() {
+        format!("{}/{}", h.sites_root, site.name)
+    } else {
+        site.root.trim().trim_end_matches('/').to_string()
+    };
+    validate_site_input(&site)?;
+    if find_site(state, &site.name)?.is_some() {
+        return Err(AppError::bad("a site with this domain already exists"));
+    }
+    if create_root {
+        tokio::fs::create_dir_all(&site.root).await?;
+        // Give web user ownership when possible so PHP/FTP can write.
+        let _ = crate::model::cmd::run("chown", &["-R", &format!("{}:{}", h.web_user, h.web_user), &site.root], T).await;
+        let index = Path::new(&site.root).join("index.html");
+        if !index.exists() {
+            let _ = tokio::fs::write(&index, format!("<!doctype html>\n<title>{}</title>\n<h1>{}</h1>\n<p>It works. Deployed with RSPanel.</p>\n", site.name, site.name)).await;
+        }
+    }
+    site.created_at = crate::model::db::now();
+    site.managed = true;
+    if site.ssl {
+        ensure_cert_placeholder(state, &site).await?;
+    }
+    write_vhost_checked(state, &site).await?;
+    let mut sites = read_meta(state)?;
+    sites.push(site.clone());
+    write_meta(state, &sites)?;
+    Ok(site)
+}
+
+pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Site> {
+    let name = norm_domain(name);
+    let mut sites = read_meta(state)?;
+    let Some(existing) = sites.iter_mut().find(|s| s.name == name) else {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
+    };
+    if !existing.managed {
+        return Err(AppError::bad(
+            "this site was imported from an existing Nginx configuration and cannot be edited here; its custom directives would be overwritten",
+        ));
+    }
+    // The URL/name is the identity and cannot be changed here.
+    updated.name = name.clone();
+    if updated.root.trim().is_empty() {
+        updated.root = existing.root.clone();
+    }
+    if updated.aliases.is_empty() {
+        updated.aliases = existing.aliases.clone();
+    }
+    if updated.kind == "proxy" && updated.proxy_target.is_empty() {
+        updated.proxy_target = existing.proxy_target.clone();
+    }
+    validate_site_input(&updated)?;
+    updated.managed = existing.managed;
+    updated.created_at = existing.created_at.clone();
+    if updated.ssl {
+        ensure_cert_placeholder(state, &updated).await?;
+    }
+    // Reflect changes for the in-memory copy and write the vhost.
+    write_vhost_checked(state, &updated).await?;
+    *existing = updated.clone();
+    write_meta(state, &sites)?;
+    Ok(updated)
+}
+
+pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<()> {
+    let name = norm_domain(name);
+    let h = hosting(state)?;
+    let mut sites = read_meta(state)?;
+    let Some(pos) = sites.iter().position(|s| s.name == name) else {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
+    };
+    if !sites[pos].managed {
+        return Err(AppError::bad(
+            "this site was imported from an existing Nginx configuration and cannot be deleted here; remove its vhost file manually if that is really intended",
+        ));
+    }
+    let site = sites.remove(pos);
+    remove_vhost(state, &name).await?;
+    // Only managed sites own their certificate directory.
+    if site.managed {
+        let dir = cert_dir(h, &name);
+        if tokio::fs::metadata(&dir).await.is_ok() {
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+        }
+    }
+    write_meta(state, &sites)?;
+    if delete_files {
+        let root = Path::new(&site.root);
+        let base = Path::new(&h.sites_root).canonicalize().ok();
+        if let (Ok(root_c), Some(base)) = (root.canonicalize(), base) {
+            if root_c.starts_with(&base) && root_c != base {
+                let _ = tokio::fs::remove_dir_all(&root_c).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Store a certificate (PEM content) for a site. Used when deploying a saved
+/// or externally issued certificate from the SSL screen.
+pub async fn save_cert(state: &State, name: &str, fullchain: &str, key: &str) -> Res<()> {
+    let name = norm_domain(name);
+    if !valid_domain(&name) {
+        return Err(AppError::bad("invalid site name"));
+    }
+    let h = hosting(state)?;
+    let dir = cert_dir(h, &name);
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::write(dir.join("fullchain.pem"), fullchain).await?;
+    tokio::fs::write(dir.join("privkey.pem"), key).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(dir.join("privkey.pem"), std::fs::Permissions::from_mode(0o600)).await;
+    }
+    Ok(())
+}
+
+/// Site status for the UI: certificate expiry, vhost presence, last access log
+/// modification time.
+pub fn site_status(state: &State, site: &Site) -> Value {
+    let h = state.cfg.hosting.as_ref();
+    let cert = h
+        .map(|h| cert_dir(h, &site.name).join("fullchain.pem"))
+        .unwrap_or_default();
+    let (cert_info, cert_error) = cert_details(&cert);
+    json!({
+        "has_vhost": h.map(|h| vhost_path(h, &site.name).exists()).unwrap_or(false),
+        "has_cert": cert_info.is_some(),
+        "cert": cert_info,
+        "cert_error": cert_error,
+        "log": h.map(|h| Path::new(&h.logs_dir).join(format!("{}.log", site.name)).exists()).unwrap_or(false),
+    })
+}
+
+pub fn cert_details(path: &Path) -> (Option<Value>, Option<String>) {
+    let Ok(pem) = std::fs::read(path) else {
+        return (None, None);
+    };
+    let mut rd = std::io::BufReader::new(&pem[..]);
+    let Some(Ok(der)) = rustls_pemfile::certs(&mut rd).next() else {
+        return (None, Some("certificate is not readable".into()));
+    };
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(&der) else {
+        return (None, Some("certificate could not be parsed".into()));
+    };
+    let not_after = cert.validity().not_after.timestamp();
+    let now = chrono::Utc::now().timestamp();
+    let mut sans: Vec<String> = Vec::new();
+    if let Ok(Some(ext)) = cert.subject_alternative_name() {
+        for name in &ext.value.general_names {
+            if let x509_parser::extensions::GeneralName::DNSName(d) = name {
+                sans.push(d.to_string());
+            }
+        }
+    }
+    let issuer = cert
+        .issuer()
+        .iter_common_name()
+        .next()
+        .and_then(|a| a.as_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    (
+        Some(json!({
+            "expires": not_after,
+            "days_left": (not_after - now) / 86400,
+            "sans": sans,
+            "issuer": issuer,
+        })),
+        None,
+    )
+}
+
+/// Directory listing helper for site roots.
+pub fn root_exists(site: &Site) -> bool {
+    Path::new(&site.root).is_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vhost_scan_reads_domains_and_ssl() {
+        let s = scan_vhost(
+            "server {\n listen 443 ssl;\n server_name a.example.com b.example.com;\n root /www/wwwroot/a.example.com;\n ssl_certificate /x;\n proxy_pass http://127.0.0.1:3000;\n}\n",
+        );
+        assert_eq!(s.domains, vec!["a.example.com", "b.example.com"]);
+        assert_eq!(s.root, "/www/wwwroot/a.example.com");
+        assert!(s.ssl);
+        assert!(s.proxy);
+    }
+
+    #[test]
+    fn domains_are_validated() {
+        assert!(valid_domain("example.com"));
+        assert!(valid_domain("203.0.113.10"));
+        assert!(!valid_domain("bad host"));
+        assert!(!valid_domain("a.com; include /etc/passwd"));
+    }
+
+    #[test]
+    fn extra_config_rejects_closing_braces() {
+        let s = Site {
+            name: "x.example.com".into(),
+            root: "/tmp".into(),
+            kind: "static".into(),
+            proxy_target: String::new(),
+            php_version: String::new(),
+            redirect_url: String::new(),
+            ssl: false,
+            ssl_mode: "none".into(),
+            aliases: vec![],
+            extra: "}\nserver { listen 80; }".into(),
+            managed: true,
+            created_at: String::new(),
+        };
+        assert!(validate_site_input(&s).is_err());
+    }
+}
