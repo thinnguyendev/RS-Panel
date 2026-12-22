@@ -25,7 +25,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
 | **Panel security** | Secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. |
 
-The backend is a single static binary (~6.9 MB release, no Python/Node runtime).
+The backend is a single static binary (~6.7 MB release, no Python/Node runtime).
 The frontend ships as static assets with **no build step**.
 
 ### Screenshots
