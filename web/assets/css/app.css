@@ -24,7 +24,7 @@
   --green-soft: rgba(15, 127, 87, .11);
   --red: #cd3f45;
   --red-soft: rgba(205, 63, 69, .10);
-  --amber: #b07400;
+  --amber: #8a5a00;
   --amber-soft: rgba(176, 116, 0, .12);
   --topbar-bg: rgba(244, 244, 242, .88);
   --shadow: 0 1px 2px rgba(16, 24, 40, .04);
@@ -409,6 +409,9 @@ table.data td:last-child { white-space: nowrap; }
 .card-pad-top { padding: 12px 18px 14px; }
 
 /* ---------- apps ---------- */
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 2px 2px 0; }
+.page-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.page-head .sub { margin-top: 1px; }
 .apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
 .app-card { display: flex; flex-direction: column; }
 .app-card .card-head { align-items: flex-start; }

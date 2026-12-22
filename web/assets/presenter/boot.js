@@ -199,13 +199,19 @@ async function renderRoute() {
   runCleanups();
   const root = $('#view-root');
   if (!root) return;
+  /* Each navigation starts a new render; a slower view from the previous
+     route must not write into the new route's DOM or surface its error. */
+  state.renderSeq = (state.renderSeq || 0) + 1;
+  const seq = state.renderSeq;
   // Views render into root and may return a promise; show a spinner immediately.
   root.innerHTML = loadingBlock();
   try {
     // Wait one frame so the spinner paints before heavy work.
     await new Promise((r) => requestAnimationFrame(() => r()));
+    if (seq !== state.renderSeq) return;
     await def.render(root);
   } catch (ex) {
+    if (seq !== state.renderSeq) return;
     if (ex.status === 401) { logout(); return; }
     root.innerHTML = errorBlock(ex.message || 'Failed to load this page.');
   }

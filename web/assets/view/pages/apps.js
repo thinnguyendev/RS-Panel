@@ -12,15 +12,13 @@ const APP_COMPOSE_SKELETON = `services:
 
 function appsPageHtml() {
   return `
-      <div class="card">
-        <div class="card-head">
-          <div><h2>Compose projects</h2><div class="sub" id="apps-summary">Loading…</div></div>
-          <div class="toolbar">
-            <button class="btn primary sm" id="app-new">${icon('plus', 15)} New app</button>
-          </div>
+      <div class="page-head">
+        <div><h2>Compose projects</h2><div class="sub" id="apps-summary">Loading…</div></div>
+        <div class="toolbar">
+          <button class="btn primary sm" id="app-new">${icon('plus', 15)} New app</button>
         </div>
-        <div id="apps-list"></div>
-      </div>`;
+      </div>
+      <div id="apps-list">${loadingBlock()}</div>`;
 }
 
 function appsEditorBodyHtml(name, content) {
@@ -43,7 +41,7 @@ function appsEmptyHtml() {
 }
 
 function appsGridHtml(apps) {
-  return `<div class="apps-grid card-pad">
+  return `<div class="apps-grid">
         ${apps.map((a) => `
           <div class="card app-card">
             <div class="card-head">
