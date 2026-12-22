@@ -7,7 +7,7 @@ function servicesPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>System services</h3><div class="sub" id="svc-summary">Loading…</div></div>
+          <div><h2>System services</h2><div class="sub" id="svc-summary">Loading…</div></div>
           <div class="toolbar"><button class="btn sm" id="svc-refresh">${icon('refresh', 15)} Refresh</button></div>
         </div>
         <div id="svc-list">${loadingBlock()}</div>
@@ -30,12 +30,11 @@ function servicesGroupsHtml(services) {
     const rows = services.filter((s) => s.category === cat);
     return `<div class="svc-group"><div class="group-label">${esc(cat)}</div>
           <div class="table-wrap"><table class="data">
-            <thead><tr><th>Service</th><th>Status</th><th>Enabled</th><th style="width:1%">Actions</th></tr></thead>
+            <thead><tr><th>Service</th><th>State</th><th style="width:1%">Actions</th></tr></thead>
             <tbody>${rows.map((s) => `
               <tr>
                 <td><div class="cell-title">${esc(s.label)}</div><div class="cell-sub mono">${esc(s.name)}</div></td>
-                <td>${statusPill(s.active ? 'running' : 'stopped', s.active, s.state)}</td>
-                <td>${s.enabled ? badge('enabled', 'green') : badge('disabled')}</td>
+                <td>${statusPill(s.active ? 'running' : 'stopped', s.active, s.state)}<div class="cell-sub">${s.enabled ? 'starts on boot' : 'manual start'}</div></td>
                 <td><div class="row-actions">
                   ${s.active
                     ? `<button class="btn sm" data-act="restart" data-name="${esc(s.name)}">${icon('restart', 14)} Restart</button>

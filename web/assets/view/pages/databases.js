@@ -7,7 +7,7 @@ function databasesPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Databases</h3><div class="sub" id="db-summary">Loading…</div></div>
+          <div><h2>Databases</h2><div class="sub" id="db-summary">Loading…</div></div>
           <div class="toolbar">
             <button class="btn sm" id="db-add-mysql">${icon('plus', 15)} MySQL database</button>
             <button class="btn sm" id="db-add-pg">${icon('plus', 15)} PostgreSQL database</button>
@@ -16,7 +16,7 @@ function databasesPageHtml() {
         <div id="db-list">${loadingBlock()}</div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h3>Backups</h3><div class="sub">SQL dumps saved under the panel data directory</div></div></div>
+        <div class="card-head"><div><h2>Backups</h2><div class="sub">SQL dumps saved under the panel data directory</div></div></div>
         <div id="db-backups">${loadingBlock()}</div>
       </div>`;
 }

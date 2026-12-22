@@ -7,7 +7,7 @@ function firewallPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Firewall</h3><div class="sub" id="fw-summary">Loading…</div></div>
+          <div><h2>Firewall</h2><div class="sub" id="fw-summary">Loading…</div></div>
           <div class="toolbar">
             <button class="btn sm" id="fw-refresh">${icon('refresh', 15)} Refresh</button>
             <button class="btn sm primary" id="fw-add">${icon('plus', 15)} Add rule</button>

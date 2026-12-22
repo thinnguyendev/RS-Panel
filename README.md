@@ -332,6 +332,28 @@ web/assets/
 Classic scripts share one global scope (no bundler, no build step); `web/index.html`
 loads them in dependency order. Run tests with `cargo test`.
 
+## Design system
+
+The web UI is a quiet ops console: a neutral graphite surface, one accent blue,
+and colour reserved for state. A few rules keep it from turning into badge soup:
+
+- **One accent, colour for state.** Tokens in `web/assets/css/app.css`; light and
+  dark share the same names, so tints follow the theme.
+- **One state mark per row.** A healthy row shows plain text (no badge); only an
+  exception earns colour. Status text lives in `view/pages/*.js`, never in CSS.
+- **One question per screen.** The dashboard opens with an attention strip
+  (all clear, or what needs attention and the way there), then a four-tile KPI
+  strip divided by hairlines, then trends, then detail.
+- **Numbers before pixels.** Every KPI is rendered from the same API payload the
+  charts use; the checks live in the Playwright pass, not in the template.
+- **Motion is short and opt-out.** Transitions are 120–160 ms with one easing
+  curve; `prefers-reduced-motion` disables them.
+- **Type floor 12 px**, 13.5 px base, tabular figures for anything that changes,
+  visible focus rings and 44 px touch targets on phones.
+
+Screenshots in `docs/` are generated from a demo dataset (host `rs-demo`,
+`example.com` sites) with Playwright.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

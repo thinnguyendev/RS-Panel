@@ -9,7 +9,7 @@ registerView('/', {
   async render(root) {
     root.innerHTML = dashboardPageHtml();
 
-    const st = { info: null, history: [], timer: null, ws: null };
+    const st = { info: null, history: [], timer: null, ws: null, services: [], sites: [], certs: [] };
 
     const renderStats = () => {
       const info = st.info;
@@ -25,6 +25,31 @@ registerView('/', {
       $('#legend-net').innerHTML = view.legends.net;
 
       drawCharts();
+    };
+
+    const renderAttention = () => {
+      const el = $('#attention');
+      if (!el || !st.info) return;
+      el.innerHTML = dashboardAttentionHtml({
+        info: st.info,
+        services: st.services,
+        sites: st.sites,
+        certs: st.certs,
+      });
+    };
+
+    /* Attention data changes slowly; it does not need the 5 s metrics cadence. */
+    const loadAttention = async () => {
+      try {
+        const [svc, sites] = await Promise.all([
+          GET('/api/services').catch(() => ({ services: [] })),
+          GET('/api/sites').catch(() => ({ sites: [] })),
+        ]);
+        st.services = svc.services || [];
+        st.sites = sites.sites || [];
+        st.certs = st.sites.map((s) => s.status?.cert).filter(Boolean);
+        renderAttention();
+      } catch { /* leave the strip as-is */ }
     };
 
     const drawCharts = () => {
@@ -61,10 +86,13 @@ registerView('/', {
       st.panel = sys.panel;
       st.history = hist.metrics || [];
       renderStats();
+      renderAttention();
       loadProcesses();
     };
 
-    await refresh();
+    await Promise.all([refresh(), loadAttention()]);
+    st.attnTimer = setInterval(() => { loadAttention().catch(() => {}); }, 60000);
+    state.cleanups.push(() => clearInterval(st.attnTimer));
     st.timer = setInterval(() => { refresh().catch(() => {}); }, 5000);
     state.cleanups.push(() => clearInterval(st.timer));
 

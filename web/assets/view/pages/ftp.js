@@ -7,7 +7,7 @@ function ftpPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>FTP accounts</h3><div class="sub" id="ftp-summary">Loading…</div></div>
+          <div><h2>FTP accounts</h2><div class="sub" id="ftp-summary">Loading…</div></div>
           <div class="toolbar"><button class="btn sm primary" id="ftp-add">${icon('plus', 15)} Add account</button></div>
         </div>
         <div id="ftp-list">${loadingBlock()}</div>
@@ -30,8 +30,8 @@ function ftpTableHtml(accounts) {
             <td class="cell-title">${esc(a.login)}</td>
             <td class="mono">${esc(a.home)}</td>
             <td><div class="row-actions">
-              <button class="btn sm" data-pw="${esc(a.login)}" title="Set a new password">${icon('key', 14)} Password</button>
-              <button class="btn sm danger" data-del="${esc(a.login)}" title="Delete account">${icon('trash', 14)}</button>
+              <button class="btn sm" data-pw="${esc(a.login)}" title="Set a new password" aria-label="Set a new password">${icon('key', 14)} Password</button>
+              <button class="btn sm danger" data-del="${esc(a.login)}" title="Delete account" aria-label="Delete account">${icon('trash', 14)}</button>
             </div></td>
           </tr>`).join('')}</tbody>
       </table></div>`;

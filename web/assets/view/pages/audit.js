@@ -30,6 +30,28 @@ const AUDIT_ACTION_LABELS = {
   file_chmod: 'Changed permissions',
   file_upload: 'Uploaded file',
   terminal_open: 'Opened terminal',
+  password_reset_cli: 'Reset password (CLI)',
+  totp_disabled_cli: 'Disabled 2FA (CLI)',
+  user_created_cli: 'Created user (CLI)',
+  user_renamed_cli: 'Renamed user (CLI)',
+  service_action: 'Service action',
+  ssl_issue: 'Issued certificate',
+  ssl_upload: 'Uploaded certificate',
+  ssl_renew: 'Renewed certificates',
+  db_create: 'Created database',
+  db_delete: 'Deleted database',
+  db_backup: 'Backed up database',
+  cron_add: 'Added cron job',
+  cron_delete: 'Deleted cron job',
+  firewall_add: 'Added firewall rule',
+  firewall_delete: 'Deleted firewall rule',
+  firewall_toggle: 'Toggled firewall',
+  ftp_create: 'Created FTP account',
+  ftp_password: 'Changed FTP password',
+  ftp_delete: 'Deleted FTP account',
+  site_create: 'Created website',
+  site_update: 'Updated website',
+  site_delete: 'Deleted website',
 };
 
 function auditToneFor(action) {
@@ -43,7 +65,7 @@ function auditPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Recent activity</h3><div class="sub" id="audit-summary">Loading…</div></div>
+          <div><h2>Recent activity</h2><div class="sub" id="audit-summary">Loading…</div></div>
           <div class="toolbar">
             <div class="search">
               <span class="search-icon">${icon('search', 15)}</span>
@@ -69,16 +91,18 @@ function auditNoMatchHtml(q) {
 }
 
 function auditTableHtml(list) {
+  /* The readable label carries the meaning; the raw action code is only a
+     tooltip, so a row is one fact rather than a label plus its database key. */
   return `
         <div class="table-wrap"><table class="data">
           <thead><tr><th>Time</th><th>User</th><th>Event</th><th>Detail</th></tr></thead>
           <tbody>
           ${list.map((e) => `
             <tr>
-              <td class="sub" style="white-space:nowrap">${esc(e.ts)}</td>
+              <td class="sub" style="white-space:nowrap" title="${esc(e.ts)}">${esc(e.ts.slice(5, 16))}</td>
               <td>${esc(e.user)}</td>
-              <td>${badge(esc(AUDIT_ACTION_LABELS[e.action] || e.action), auditToneFor(e.action))}<div class="cell-sub mono">${esc(e.action)}</div></td>
-              <td class="mono sub" style="overflow-wrap:anywhere">${esc(e.detail || '—')}</td>
+              <td title="${esc(e.action)}">${badge(esc(AUDIT_ACTION_LABELS[e.action] || e.action), auditToneFor(e.action))}</td>
+              <td class="sub" style="overflow-wrap:anywhere">${esc(e.detail || '—')}</td>
             </tr>`).join('')}
           </tbody>
         </table></div>`;

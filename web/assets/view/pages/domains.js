@@ -7,7 +7,7 @@ function domainsPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Add a domain</h3><div class="sub">Point the domain's DNS at this server, then add the local upstream here.</div></div>
+          <div><h2>Add a domain</h2><div class="sub">Point the domain's DNS at this server, then add the local upstream here.</div></div>
         </div>
         <div class="card-pad">
           <div class="form-error" id="dom-error" hidden></div>
@@ -29,44 +29,46 @@ function domainsPageHtml() {
       </div>
       <div class="card">
         <div class="card-head">
-          <div><h3>Managed domains</h3><div class="sub" id="dom-summary">Loading…</div></div>
+          <div><h2>Managed domains</h2><div class="sub" id="dom-summary">Loading…</div></div>
           <div class="toolbar">
             <div class="search">
               <span class="search-icon">${icon('search', 15)}</span>
               <input class="input" id="dom-search" placeholder="Search domains…" autocomplete="off">
             </div>
-            <button class="btn sm" id="sync-btn" title="Render the Caddyfile from this list and reload Caddy">${icon('refresh', 15)} Sync Caddy</button>
+            <button class="btn sm" id="sync-btn" title="Render the Caddyfile from this list and reload Caddy" aria-label="Render the Caddyfile from this list and reload Caddy">${icon('refresh', 15)} Sync Caddy</button>
           </div>
         </div>
         <div id="dom-list"></div>
       </div>`;
 }
 
-function domainsStatusBadges(d) {
+/* One status line per row. A healthy domain is plain text; colour appears
+   only when something is wrong. */
+function domainsStatusHtml(d) {
   const c = d.check;
-  const parts = [];
-  if (!d.enabled) parts.push(badge('Disabled', 'amber'));
+  const marks = [];
+  if (!d.enabled) marks.push(badge('Disabled', 'amber'));
   if (!c) {
-    parts.push(badge('Not checked yet'));
-    return parts.join(' ');
+    marks.push('<span class="muted">Not checked yet</span>');
+    return marks.join(' ');
   }
+  const facts = [];
   if (c.http_status != null) {
     const ok = c.http_status < 400;
-    parts.push(badge(`HTTP ${c.http_status}`, ok ? 'green' : 'red'));
+    marks.push(ok ? `<span class="sub">HTTP ${c.http_status}</span>` : badge(`HTTP ${c.http_status}`, 'red'));
+    if (ok && c.http_ms != null) facts.push(`${c.http_ms} ms`);
   } else {
-    parts.push(badge('Unreachable', 'red'));
+    marks.push(badge('Unreachable', 'red'));
   }
-  if (c.http_ms != null && c.http_status != null && c.http_status < 400) {
-    parts.push(badge(`${c.http_ms} ms`));
-  }
-  if (c.dns_ok) parts.push(badge('DNS OK', 'green'));
-  else if (c.dns_ips) parts.push(badge('DNS mismatch', 'red'));
-  else parts.push(badge('No DNS', 'red'));
+  if (!c.dns_ok) marks.push(c.dns_ips ? badge('DNS mismatch', 'red') : badge('No DNS', 'red'));
   if (c.tls_days_left != null) {
     const dl = c.tls_days_left;
-    parts.push(badge(dl <= 0 ? 'Cert expired' : `Cert ${dl}d`, dl < 7 ? 'red' : dl < 21 ? 'amber' : 'green'));
+    if (dl <= 0) marks.push(badge('Cert expired', 'red'));
+    else if (dl < 21) marks.push(badge(`Cert ${dl}d`, dl < 7 ? 'red' : 'amber'));
+    else facts.push(`cert ${dl}d`);
   }
-  return parts.join(' ');
+  const line = marks.length ? marks.join(' ') : `<span class="sub">${esc(facts.join(' · '))}</span>`;
+  return marks.length && facts.length ? `${line} <span class="sub">${esc(facts.join(' · '))}</span>` : line;
 }
 
 function domainsSummaryText(domains) {
@@ -98,20 +100,17 @@ function domainsTableHtml(list) {
                 <div class="cell-sub mono">${esc(d.upstream)}</div>
               </td>
               <td>
-                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                  ${d.tls ? badge('HTTPS', 'green') : badge('HTTP')}
-                  ${domainsStatusBadges(d)}
-                </div>
+                <div class="domain-status">${d.tls ? '<span class="sub">HTTPS</span> ' : ''}${domainsStatusHtml(d)}</div>
                 ${d.check?.error ? `<div class="cell-sub error-text" style="margin-top:5px">${esc(d.check.error)}</div>` : ''}
                 ${d.check?.dns_ips ? `<div class="cell-sub mono" style="margin-top:3px">DNS → ${esc(d.check.dns_ips)}</div>` : ''}
               </td>
               <td class="num sub">${d.check ? esc(d.check.ts) : '—'}</td>
               <td>
                 <div class="row-actions">
-                  <button class="btn sm" data-check="${d.id}" title="Run DNS, HTTP and TLS checks now">${icon('zap', 14)} Check</button>
-                  <button class="btn sm" data-hist="${d.id}" title="Check history">${icon('history', 14)}</button>
-                  <button class="btn sm" data-edit="${d.id}" title="Edit domain">${icon('edit', 14)}</button>
-                  <button class="btn sm danger" data-del="${d.id}" title="Delete domain">${icon('trash', 14)}</button>
+                  <button class="btn sm" data-check="${d.id}" title="Run DNS, HTTP and TLS checks now" aria-label="Run DNS, HTTP and TLS checks now">${icon('zap', 14)} Check</button>
+                  <button class="btn sm" data-hist="${d.id}" title="Check history" aria-label="Check history">${icon('history', 14)}</button>
+                  <button class="btn sm" data-edit="${d.id}" title="Edit domain" aria-label="Edit domain">${icon('edit', 14)}</button>
+                  <button class="btn sm danger" data-del="${d.id}" title="Delete domain" aria-label="Delete domain">${icon('trash', 14)}</button>
                 </div>
               </td>
             </tr>`).join('')}

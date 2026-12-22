@@ -2,9 +2,6 @@
    RSPanel view: websites page templates and shared site badges.
    ============================================================ */
 
-/* ---------- helpers ---------- */
-function hostBadge(text, tone = '') { return badge(text, tone); }
-
 function certTone(days) {
   if (days == null) return '';
   if (days <= 7) return 'red';
@@ -12,22 +9,37 @@ function certTone(days) {
   return 'green';
 }
 
-function siteTypeBadge(s) {
+/* The row's facts are plain text; only an exception earns a coloured mark.
+   A healthy website shows zero badges. */
+function siteTypeLabel(s) {
   const kind = s.kind || 'static';
   const map = { static: 'Static', php: 'PHP', proxy: 'Proxy', redirect: 'Redirect' };
-  return badge(map[kind] || kind);
+  return map[kind] || kind;
 }
 
-function sslBadge(site) {
-  const c = site.status?.cert;
-  if (!site.ssl) return badge('HTTP only');
-  if (!c) return badge('No certificate', 'red');
-  if (c.days_left <= 0) return badge('Expired', 'red');
-  return badge(`HTTPS · ${c.days_left}d`, certTone(c.days_left));
+function siteFacts(s) {
+  const facts = [];
+  if (s.kind === 'php') facts.push(s.php_version ? `PHP ${s.php_version}` : 'PHP');
+  else facts.push(siteTypeLabel(s));
+  return facts.join(' · ');
 }
 
-function rootExistsBadge(site) {
-  return site.root_exists ? '' : badge('Root missing', 'amber');
+function siteAttention(s) {
+  const c = s.status?.cert;
+  const marks = [];
+  if (s.root_exists === false) marks.push(badge('Root missing', 'amber'));
+  if (s.ssl && !c) marks.push(badge('No certificate', 'red'));
+  else if (s.ssl && c && c.days_left <= 0) marks.push(badge('Expired', 'red'));
+  else if (s.ssl && c && c.days_left <= 21) marks.push(badge(`${c.days_left}d left`, certTone(c.days_left)));
+  return marks.join(' ');
+}
+
+function siteSslText(s) {
+  const c = s.status?.cert;
+  if (!s.ssl) return 'HTTP only';
+  if (!c) return 'HTTPS';
+  if (c.days_left <= 21) return 'HTTPS';
+  return `HTTPS · ${c.days_left}d`;
 }
 
 /* ---------- websites ---------- */
@@ -35,13 +47,13 @@ function sitesPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Websites</h3><div class="sub" id="site-summary">Loading…</div></div>
+          <div><h2>Websites</h2><div class="sub" id="site-summary">Loading…</div></div>
           <div class="toolbar">
             <div class="search">
               <span class="search-icon">${icon('search', 15)}</span>
               <input class="input" id="site-search" placeholder="Search sites…" autocomplete="off">
             </div>
-            <button class="btn sm" id="site-nginx" title="Test the Nginx configuration">${icon('shield', 15)} Nginx test</button>
+            <button class="btn sm" id="site-nginx" title="Test the Nginx configuration" aria-label="Test the Nginx configuration">${icon('shield', 15)} Nginx test</button>
             <button class="btn sm primary" id="site-add">${icon('plus', 15)} Add site</button>
           </div>
         </div>
@@ -52,8 +64,10 @@ function sitesPageHtml() {
 function sitesSummaryText(sites) {
   const https = sites.filter((s) => s.ssl).length;
   const expiring = sites.filter((s) => s.status?.cert && s.status.cert.days_left <= 21).length;
+  const imported = sites.filter((s) => !s.managed).length;
+  const importedNote = imported === sites.length && sites.length > 0 ? ' · all imported' : imported ? ` · ${imported} imported` : '';
   return sites.length
-    ? `${sites.length} website${sites.length === 1 ? '' : 's'} · ${https} HTTPS${expiring ? ` · ${expiring} certificate${expiring === 1 ? '' : 's'} expiring` : ''}`
+    ? `${sites.length} website${sites.length === 1 ? '' : 's'} · ${https} HTTPS${expiring ? ` · ${expiring} certificate${expiring === 1 ? '' : 's'} expiring` : ''}${importedNote}`
     : 'No websites found';
 }
 
@@ -69,22 +83,21 @@ function sitesTableHtml(list) {
   return `
         <div class="table-wrap">
         <table class="data">
-          <thead><tr><th>Website</th><th>Type</th><th>Document root</th><th>HTTPS</th><th style="width:1%">Actions</th></tr></thead>
+          <thead><tr><th>Website</th><th>Document root</th><th>HTTPS</th><th style="width:1%">Actions</th></tr></thead>
           <tbody>
           ${list.map((s) => `
             <tr>
               <td>
-                <div class="cell-title">${esc(s.name)} ${s.managed ? badge('Managed', 'green') : badge('Imported', 'amber')}</div>
-                <div class="cell-sub">${s.aliases?.length ? `Aliases: ${esc(s.aliases.join(', '))}` : 'No aliases'}${s.php_version && s.kind === 'php' ? ` · PHP ${esc(s.php_version)}` : ''}</div>
+                <div class="cell-title">${esc(s.name)}${s.managed ? ` ${badge('Managed', 'green')}` : ''}</div>
+                <div class="cell-sub">${siteFacts(s)}${s.aliases?.length ? ` · ${esc(s.aliases.join(', '))}` : ''}</div>
               </td>
-              <td>${siteTypeBadge(s)} ${rootExistsBadge(s)}</td>
-              <td class="mono">${esc(s.root)}</td>
-              <td>${sslBadge(s)}</td>
+              <td class="mono sub">${esc(s.root)}</td>
+              <td class="sub">${siteSslText(s)} ${siteAttention(s)}</td>
               <td>
                 <div class="row-actions">
-                  <button class="btn sm" data-logs="${esc(s.name)}" title="View access logs">${icon('file', 14)} Logs</button>
-                  ${s.managed ? `<button class="btn sm" data-edit="${esc(s.name)}" title="Edit website">${icon('edit', 14)}</button>
-                  <button class="btn sm danger" data-del="${esc(s.name)}" title="Delete website">${icon('trash', 14)}</button>` : ''}
+                  <button class="btn sm" data-logs="${esc(s.name)}" title="View access logs" aria-label="View access logs">${icon('file', 14)} Logs</button>
+                  ${s.managed ? `<button class="btn sm" data-edit="${esc(s.name)}" title="Edit website" aria-label="Edit website">${icon('edit', 14)}</button>
+                  <button class="btn sm danger" data-del="${esc(s.name)}" title="Delete website" aria-label="Delete website">${icon('trash', 14)}</button>` : ''}
                 </div>
               </td>
             </tr>`).join('')}

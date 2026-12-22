@@ -7,7 +7,7 @@ function sslPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Certificates</h3><div class="sub" id="ssl-summary">Loading…</div></div>
+          <div><h2>Certificates</h2><div class="sub" id="ssl-summary">Loading…</div></div>
           <div class="toolbar">
             <button class="btn sm" id="ssl-upload">${icon('upload', 15)} Upload certificate</button>
             <button class="btn sm" id="ssl-renew">${icon('refresh', 15)} Renew all</button>
@@ -17,7 +17,7 @@ function sslPageHtml() {
       </div>
       <div class="card">
         <div class="card-head">
-          <div><h3>acme.sh registrations</h3><div class="sub">Certificates already tracked by acme.sh on this server</div></div>
+          <div><h2>acme.sh registrations</h2><div class="sub">Certificates already tracked by acme.sh on this server</div></div>
         </div>
         <div id="acme-list">${loadingBlock()}</div>
       </div>`;
@@ -47,15 +47,15 @@ function sslTableHtml(rows) {
             return `
             <tr>
               <td><div class="cell-title">${esc(s.name)}</div>${s.ssl_mode ? `<div class="cell-sub">${esc(s.ssl_mode)}</div>` : ''}</td>
-              <td>${c ? `${badge(`${c.days_left}d left`, certTone(c.days_left))}<div class="cell-sub" style="margin-top:4px">${esc(c.issuer || '')}</div>` : badge('Not issued', 'red')}</td>
-              <td class="sub">${c ? esc(fmtTime(c.expires)) : '—'}</td>
+              <td class="sub">${c ? esc(c.issuer || '') : badge('Not issued', 'red')}</td>
+              <td>${c ? `${badge(`${c.days_left}d left`, certTone(c.days_left))}<div class="cell-sub" style="margin-top:4px">${esc(fmtTime(c.expires))}</div>` : '—'}</td>
               <td class="mono sub">${esc(sans || '—')}</td>
               <td>
                 <div class="row-actions">
                   ${s.ssl
                     ? `<button class="btn sm primary" data-issue="${esc(s.name)}">${c ? icon('refresh', 14) : icon('lock', 14)} ${c ? 'Renew' : 'Issue'}</button>`
                     : (s.managed ? badge('HTTP only') : badge('Imported · no HTTPS', 'amber'))}
-                  ${s.managed ? `<button class="btn sm" data-upload="${esc(s.name)}" title="Upload a custom certificate">${icon('upload', 14)}</button>` : ''}
+                  ${s.managed ? `<button class="btn sm" data-upload="${esc(s.name)}" title="Upload a custom certificate" aria-label="Upload a custom certificate">${icon('upload', 14)}</button>` : ''}
                 </div>
               </td>
             </tr>`;

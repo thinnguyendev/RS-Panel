@@ -7,7 +7,7 @@ function cronPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Scheduled tasks</h3><div class="sub" id="cron-summary">Loading…</div></div>
+          <div><h2>Scheduled tasks</h2><div class="sub" id="cron-summary">Loading…</div></div>
           <div class="toolbar"><button class="btn sm primary" id="cron-add">${icon('plus', 15)} Add cron job</button></div>
         </div>
         <div id="cron-list">${loadingBlock()}</div>

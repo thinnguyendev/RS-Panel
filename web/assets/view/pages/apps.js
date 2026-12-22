@@ -14,7 +14,7 @@ function appsPageHtml() {
   return `
       <div class="card">
         <div class="card-head">
-          <div><h3>Compose projects</h3><div class="sub" id="apps-summary">Loading…</div></div>
+          <div><h2>Compose projects</h2><div class="sub" id="apps-summary">Loading…</div></div>
           <div class="toolbar">
             <button class="btn primary sm" id="app-new">${icon('plus', 15)} New app</button>
           </div>
@@ -39,7 +39,7 @@ function appsSummaryText(apps) {
 }
 
 function appsEmptyHtml() {
-  return emptyState('layers', 'No apps yet', 'Create a Compose project and RSPanel will manage its folder and lifecycle.', `<button class="btn primary sm" style="margin-top:8px" id="empty-new">${icon('plus', 15)} New app</button>`);
+  return emptyState('layers', 'No apps yet', 'Create a Compose project; RSPanel manages its folder and containers.', `<button class="btn primary sm" style="margin-top:8px" id="empty-new">${icon('plus', 15)} New app</button>`);
 }
 
 function appsGridHtml(apps) {
@@ -48,7 +48,7 @@ function appsGridHtml(apps) {
           <div class="card app-card">
             <div class="card-head">
               <div style="min-width:0">
-                <h3>${esc(a.name)}</h3>
+                <h2>${esc(a.name)}</h2>
                 <div class="sub mono" style="overflow-wrap:anywhere">${esc(a.dir)}</div>
               </div>
               ${a.has_compose ? badge('Compose', 'green') : badge('No compose file', 'amber')}

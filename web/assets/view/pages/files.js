@@ -8,13 +8,13 @@ function filesPageHtml() {
       <div class="card">
         <div class="card-head" style="flex-wrap:wrap">
           <div class="toolbar">
-            <button class="btn sm" id="file-up" title="Parent folder">${icon('arrow_up_right', 14)} Up</button>
+            <button class="btn sm" id="file-up" title="Parent folder" aria-label="Parent folder">${icon('arrow_up_right', 14)} Up</button>
           </div>
           <div class="toolbar">
             <button class="btn sm" id="file-mkdir">${icon('folder', 14)} New folder</button>
             <button class="btn sm" id="file-upload-btn">${icon('upload', 14)} Upload</button>
             <input type="file" id="file-upload" multiple hidden>
-            <button class="btn sm" id="file-refresh" title="Refresh">${icon('refresh', 15)}</button>
+            <button class="btn sm" id="file-refresh" title="Refresh" aria-label="Refresh">${icon('refresh', 15)}</button>
           </div>
         </div>
         <div class="card-pad-top" style="padding-bottom:8px">
@@ -51,13 +51,13 @@ function filesTableHtml(entries) {
               : `<span class="cell-title" style="display:inline-flex;align-items:center;gap:8px">${icon('file', 17, 'file-ico')}${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</span>`}
           </td>
           <td class="num sub">${f.is_dir ? '—' : fmtBytes(f.size)}</td>
-          <td class="sub">${f.modified ? esc(fmtTime(f.modified * 1000)) : '—'}</td>
+          <td class="sub">${f.modified ? esc(fmtTime(f.modified)) : '—'}</td>
           <td class="mono sub">${(f.mode || 0).toString(8)}</td>
           <td>
             <div class="row-actions">
-              ${f.is_dir ? '' : `<button class="btn sm" data-edit="${esc(f.path)}" title="Edit">${icon('edit', 14)}</button>`}
-              ${f.is_dir ? '' : `<button class="btn sm" data-dl="${esc(f.path)}" title="Download">${icon('download', 14)}</button>`}
-              <button class="btn sm danger" data-del="${esc(f.path)}" title="Delete">${icon('trash', 14)}</button>
+              ${f.is_dir ? '' : `<button class="btn sm" data-edit="${esc(f.path)}" title="Edit" aria-label="Edit">${icon('edit', 14)}</button>`}
+              ${f.is_dir ? '' : `<button class="btn sm" data-dl="${esc(f.path)}" title="Download" aria-label="Download">${icon('download', 14)}</button>`}
+              <button class="btn sm danger" data-del="${esc(f.path)}" title="Delete" aria-label="Delete">${icon('trash', 14)}</button>
             </div>
           </td>
         </tr>`).join('');

@@ -6,8 +6,9 @@
 function settingsPageHtml(me) {
   return `
       <div class="settings-grid">
+        <div class="settings-col">
         <div class="card">
-          <div class="card-head"><h3>Appearance</h3><div class="sub">Applies to this browser only</div></div>
+          <div class="card-head"><h2>Appearance</h2><div class="sub">Applies to this browser only</div></div>
           <div class="card-pad">
             <div class="setting-row">
               <div>
@@ -15,16 +16,22 @@ function settingsPageHtml(me) {
                 <div class="sub">Choose a light or dark interface, or follow your system setting.</div>
               </div>
               <div class="segmented" role="group" aria-label="Theme">
-                <button data-theme-seg="light" title="Light mode">${icon('sun', 15)} Light</button>
-                <button data-theme-seg="auto" title="Follow system">${icon('monitor', 15)} Auto</button>
-                <button data-theme-seg="dark" title="Dark mode">${icon('moon', 15)} Dark</button>
+                <button data-theme-seg="light" title="Light mode" aria-label="Light mode">${icon('sun', 15)} Light</button>
+                <button data-theme-seg="auto" title="Follow system" aria-label="Follow system">${icon('monitor', 15)} Auto</button>
+                <button data-theme-seg="dark" title="Dark mode" aria-label="Dark mode">${icon('moon', 15)} Dark</button>
               </div>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Account</h3><div class="sub">Signed in as <b>${esc(me.username)}</b></div></div>
+          <div class="card-head"><h2>Server</h2></div>
+          <div class="card-pad" id="server-box"></div>
+        </div>
+        </div>
+        <div class="settings-col">
+        <div class="card">
+          <div class="card-head"><h2>Account</h2><div class="sub">Signed in as <b>${esc(me.username)}</b></div></div>
           <div class="card-pad">
             <div class="form-error" id="pw-error" hidden></div>
             <form id="pw-form" class="form-stack" novalidate>
@@ -38,15 +45,11 @@ function settingsPageHtml(me) {
 
         <div class="card">
           <div class="card-head">
-            <h3>Two-factor authentication</h3>
+            <h2>Two-factor authentication</h2>
             ${me.totp_enabled ? badge('Enabled', 'green') : badge('Not enabled')}
           </div>
           <div class="card-pad" id="totp-box"></div>
         </div>
-
-        <div class="card">
-          <div class="card-head"><h3>Server</h3></div>
-          <div class="card-pad" id="server-box"></div>
         </div>
       </div>`;
 }
