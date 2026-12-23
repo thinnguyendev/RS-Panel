@@ -28,6 +28,11 @@ function settingsPageHtml(me) {
           <div class="card-head"><h2>Server</h2></div>
           <div class="card-pad" id="server-box"></div>
         </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Secret entrance</h2><span class="sub" id="ent-state">Loading…</span></div>
+          <div class="card-pad" id="ent-box"></div>
+        </div>
         </div>
         <div class="settings-col">
         <div class="card">
@@ -100,4 +105,24 @@ function settingsServerHtml(h) {
              <div class="kv"><span>Entrance</span><b>${h.entrance ? badge('Secret path only', 'green') : badge('Open root')}</b></div>`
           : `<div class="kv"><span>Caddy</span><b>${h.caddy?.running ? badge('Running', 'green') : h.caddy?.installed ? badge('Stopped', 'amber') : badge('Not installed', 'red')}</b></div>
              <div class="kv"><span>Caddy version</span><b class="mono">${esc(h.caddy?.version || '—')}</b></div>`}`;
+}
+
+function settingsEntranceHtml(info) {
+  const cur = info.entrance || '';
+  return `
+        <div class="form-error" id="ent-error" hidden></div>
+        <div class="form-stack">
+          <div class="kv" style="border:0;padding:0"><span>Current path</span><b class="mono">${esc(cur || '/')}</b></div>
+          <div class="kv" style="border:0;padding:0"><span>Panel URL</span><b class="mono" style="overflow-wrap:anywhere">${esc(info.url || '—')}</b></div>
+          <div class="field">
+            <label for="ent-path">New entrance path <span class="muted">(optional)</span></label>
+            <input class="input mono" id="ent-path" placeholder="/your-secret-path" autocomplete="off" spellcheck="false">
+            <span class="hint">Letters, digits and - _ . / up to 120 characters. Leave empty to generate a random one.</span>
+          </div>
+          <div class="form-error" style="margin:0;background:var(--amber-soft);color:var(--amber)">${icon('alert', 16)}<span>Changing the entrance changes the URL for every bookmark. The panel restarts and you are signed out; use the new URL to sign in again.</span></div>
+          <div class="toolbar">
+            <button class="btn primary" id="ent-rotate">${icon('refresh', 15)} ${cur ? 'Change entrance' : 'Generate entrance'}</button>
+          </div>
+          <div class="sub">${info.can_rotate ? 'The Nginx proxy vhost is updated and validated with the config file.' : 'panel_vhost is not configured; changing the entrance may make the panel unreachable through Nginx.'}</div>
+        </div>`;
 }

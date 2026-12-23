@@ -352,3 +352,122 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Create a `.tar.gz` archive of one or more entries under the managed root.
+/// `dest_rel` must be inside the root and must not already exist. Returns the
+/// archive path relative to the root.
+pub async fn archive(state: &State, paths: &[String], dest_rel: &str) -> Res<String> {
+    use std::time::Duration;
+    let (root, dest) = resolve(state, dest_rel)?;
+    if dest.exists() {
+        return Err(AppError::bad("destination already exists"));
+    }
+    if paths.is_empty() {
+        return Err(AppError::bad("select at least one file or folder"));
+    }
+    // Validate every source and collect paths relative to the root so tar
+    // never sees an absolute path or `..`.
+    let mut rels: Vec<String> = Vec::new();
+    for p in paths {
+        let (_, src) = resolve(state, p)?;
+        if !src.exists() {
+            return Err(AppError::bad(format!("not found: {p}")));
+        }
+        if src == dest {
+            return Err(AppError::bad("cannot archive the destination into itself"));
+        }
+        let rel = src
+            .strip_prefix(&root)
+            .map_err(|_| AppError::bad("path outside the managed root"))?
+            .to_string_lossy()
+            .to_string();
+        if rel.is_empty() {
+            return Err(AppError::bad("cannot archive the managed root itself"));
+        }
+        rels.push(rel);
+    }
+    let dest_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive.tar.gz".into());
+    let mut args: Vec<String> = vec!["-czf".into(), dest_name, "-C".to_string(), root.to_string_lossy().to_string()];
+    args.extend(rels.clone());
+    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    // tar writes relative to dest's parent directory.
+    let parent = dest.parent().unwrap_or(&root);
+    let out = crate::model::cmd::run_in(parent, "tar", &refs, Duration::from_secs(300)).await?;
+    if !out.success {
+        let _ = tokio::fs::remove_file(&dest).await;
+        return Err(AppError::bad(format!("tar failed: {}", out.error_text())));
+    }
+    let rel_dest = dest
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| dest_rel.to_string());
+    Ok(rel_dest)
+}
+
+/// Extract an archive (`.tar.gz`, `.tgz`, `.tar`, `.zip`) into a folder under
+/// the managed root. Refuses archives with entries that would escape the target.
+pub async fn extract(state: &State, archive_rel: &str, dest_rel: &str) -> Res<String> {
+    use std::time::Duration;
+    let (root, src) = resolve(state, archive_rel)?;
+    if !src.exists() || src.is_dir() {
+        return Err(AppError::bad("archive not found"));
+    }
+    let (_, dest) = resolve(state, dest_rel)?;
+    if dest.exists() && !dest.is_dir() {
+        return Err(AppError::bad("destination exists and is not a folder"));
+    }
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let lower = name.to_lowercase();
+    if !(lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".zip"))
+    {
+        return Err(AppError::bad("unsupported archive type (use .tar.gz, .tgz, .tar or .zip)"));
+    }
+    // Refuse archives containing absolute or parent entries before touching disk.
+    let src_s0 = src.to_string_lossy().to_string();
+    let listing = if lower.ends_with(".zip") {
+        crate::model::cmd::run("unzip", &["-Z1", &src_s0], Duration::from_secs(60)).await?
+    } else if lower.ends_with(".tar") {
+        crate::model::cmd::run("tar", &["-tf", &src_s0], Duration::from_secs(60)).await?
+    } else {
+        crate::model::cmd::run("tar", &["-tzf", &src_s0], Duration::from_secs(60)).await?
+    };
+    if !listing.success {
+        return Err(AppError::bad(format!("cannot read archive: {}", listing.error_text())));
+    }
+    for entry in listing.stdout.lines() {
+        let e = entry.trim();
+        if e.is_empty() {
+            continue;
+        }
+        if e.starts_with('/') || e.split('/').any(|c| c == "..") {
+            return Err(AppError::bad(format!("archive contains an unsafe path: {e}")));
+        }
+    }
+    tokio::fs::create_dir_all(&dest).await?;
+    let dest_s = dest.to_string_lossy().to_string();
+    let src_s = src.to_string_lossy().to_string();
+    let out = if lower.ends_with(".zip") {
+        crate::model::cmd::run("unzip", &["-o", "-q", &src_s, "-d", &dest_s], Duration::from_secs(300)).await?
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        crate::model::cmd::run("tar", &["-xzf", &src_s, "-C", &dest_s], Duration::from_secs(300)).await?
+    } else {
+        crate::model::cmd::run("tar", &["-xf", &src_s, "-C", &dest_s], Duration::from_secs(300)).await?
+    };
+    if !out.success {
+        return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
+    }
+    let rel_dest = dest
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| dest_rel.to_string());
+    Ok(rel_dest)
+}

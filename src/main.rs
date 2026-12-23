@@ -198,6 +198,35 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/security/firewall-events", get(view::plugins_api::security_firewall_events))
         .route("/security/access", get(view::plugins_api::security_access))
         .route("/security/accounts", get(view::plugins_api::security_accounts))
+        // entrance management from the web UI
+        .route("/entrance", get(view::plugins_api::entrance_info))
+        .route("/entrance/rotate", post(view::plugins_api::entrance_rotate))
+        // panel backups (snapshot of the panel DB + metadata)
+        .route(
+            "/backups",
+            get(view::plugins_api::backups_list).post(view::plugins_api::backups_create),
+        )
+        .route(
+            "/backups/{name}",
+            get(view::plugins_api::backups_download).delete(view::plugins_api::backups_delete),
+        )
+        // accounts
+        .route(
+            "/users",
+            get(view::plugins_api::users_list).post(view::plugins_api::users_create),
+        )
+        .route(
+            "/users/{username}",
+            axum::routing::put(view::plugins_api::users_rename)
+                .delete(view::plugins_api::users_delete),
+        )
+        .route(
+            "/users/{username}/password",
+            post(view::plugins_api::users_password),
+        )
+        // file archive / extract
+        .route("/files/archive", post(view::plugins_api::files_archive))
+        .route("/files/extract", post(view::plugins_api::files_extract))
         // files
         .route("/files/list", get(view::api::files_list))
         .route("/files/tree", get(view::api::files_tree_route))

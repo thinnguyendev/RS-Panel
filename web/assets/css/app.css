@@ -805,3 +805,12 @@ pre.logs {
   .sec-stat { border-left: none; }
   .sec-stat + .sec-stat { border-top: 1px solid var(--border); }
 }
+
+
+/* ---------- files table selection ---------- */
+.files-table .file-check { width: 1%; padding-right: 0; }
+.files-table .file-check input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.files-bar .btn.active, .files-actions .btn:focus-visible { box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* ---------- accounts page ---------- */
+#acc-list .row-actions, #pb-list .row-actions { gap: 4px; }

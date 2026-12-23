@@ -71,6 +71,16 @@ pub fn change_password(db: &Db, username: &str, current: &str, new: &str) -> Res
     db.update_password(user.id, &hash)
 }
 
+/// Delete an account. Refuses to remove the last remaining account so the
+/// panel always keeps at least one way in.
+pub fn delete(db: &Db, username: &str) -> Res<()> {
+    let (user, _) = find(db, username)?;
+    if db.user_count()? <= 1 {
+        return Err(AppError::bad("cannot delete the last account"));
+    }
+    db.delete_user(user.id)
+}
+
 /// Stage a new TOTP secret (not yet enabled).
 pub fn totp_setup(db: &Db, username: &str) -> Res<String> {
     let (user, _) = find(db, username)?;

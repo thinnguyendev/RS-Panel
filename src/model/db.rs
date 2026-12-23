@@ -222,6 +222,14 @@ impl Db {
         Ok(())
     }
 
+    /// Delete an account by id. The caller must refuse to remove the last
+    /// remaining account, so the panel can never lock itself out.
+    pub fn delete_user(&self, user_id: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("DELETE FROM users WHERE id=?", params![user_id])?;
+        Ok(())
+    }
+
     pub fn set_totp(&self, user_id: i64, secret: Option<&str>, enabled: bool) -> Res<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
@@ -544,6 +552,11 @@ mod tests {
         assert!(!u.totp_enabled);
         assert!(u.totp_secret.is_none());
         assert!(db.find_user_by_id(id).unwrap().is_some());
+
+        // Deleting accounts.
+        db.delete_user(id).unwrap();
+        assert!(db.find_user("ops").unwrap().is_none());
+        assert_eq!(db.user_count().unwrap(), 1);
 
         let _ = std::fs::remove_file(&path);
     }

@@ -3,6 +3,7 @@
 //! HTTP, JSON request shapes or the web UI.
 
 pub mod auth;
+pub mod backup;
 pub mod caddy;
 pub mod cmd;
 pub mod config;

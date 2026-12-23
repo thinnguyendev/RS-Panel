@@ -110,5 +110,40 @@ registerView('/settings', {
       const h = state.health || await GET('/api/health');
       $('#server-box').innerHTML = settingsServerHtml(h);
     } catch { /* ignore */ }
+
+    // Secret entrance
+    const loadEntrance = async () => {
+      try {
+        const info = await GET('/api/entrance');
+        $('#ent-state').innerHTML = info.entrance ? badge('Secret path only', 'green') : badge('Open root', 'amber');
+        $('#ent-box').innerHTML = settingsEntranceHtml(info);
+        $('#ent-rotate').onclick = async () => {
+          const path = $('#ent-path').value.trim();
+          const err = $('#ent-error');
+          err.hidden = true;
+          if (!path && !(await confirmDialog({
+            title: 'Generate a new entrance',
+            message: 'Generate a random entrance path? The panel will restart and the old URL will stop working.',
+            confirmLabel: 'Generate', danger: true,
+          }))) return;
+          if (path && !(await confirmDialog({
+            title: 'Change the entrance',
+            message: `Use ${path} as the new entrance path? The panel will restart and the old URL will stop working.`,
+            confirmLabel: 'Change entrance', danger: true,
+          }))) return;
+          try {
+            const r = await POST('/api/entrance/rotate', path ? { path } : { generate: true });
+            $('#ent-box').innerHTML = `<div class="sub">Entrance changed. Sign in again at:</div>
+              <div class="mono" style="margin-top:8px;overflow-wrap:anywhere"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a></div>`;
+            $('#ent-state').innerHTML = badge('Restarted', 'green');
+            toast('Entrance changed; sign in again at the new URL', 'ok', 9000);
+          } catch (e) {
+            err.hidden = false;
+            err.innerHTML = `${icon('alert', 16)}<span>${esc(e.message)}</span>`;
+          }
+        };
+      } catch { /* leave the card empty */ }
+    };
+    await loadEntrance();
   },
 });

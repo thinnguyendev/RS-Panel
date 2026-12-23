@@ -91,6 +91,117 @@ registerView('/files', {
       $$('#files-list [data-rename]').forEach((b) => {
         b.onclick = () => openRename(b.dataset.rename);
       });
+      $$('#files-list [data-perm]').forEach((b) => {
+        b.onclick = () => openPerm(b.dataset.perm, b.dataset.mode);
+      });
+      $$('#files-list [data-copy]').forEach((b) => {
+        b.onclick = () => openCopy(b.dataset.copy);
+      });
+      $$('#files-list [data-extract]').forEach((b) => {
+        b.onclick = () => extractArchive(b.dataset.extract);
+      });
+      wireSelection();
+    };
+
+    /* Selection drives the Archive button: it appears only when at least
+       one entry is ticked and packs the current folder. */
+    const wireSelection = () => {
+      const boxes = $$('#files-list [data-sel]');
+      const all = $('#files-sel-all');
+      const archiveBtn = $('#file-archive');
+      const count = () => boxes.filter((b) => b.checked).length;
+      const refresh = () => {
+        const n = count();
+        if (archiveBtn) {
+          archiveBtn.hidden = n === 0;
+          archiveBtn.innerHTML = `${icon('inbox', 14)} Archive (${n})`;
+        }
+        if (all) all.checked = boxes.length > 0 && n === boxes.length;
+      };
+      boxes.forEach((b) => { b.onchange = refresh; });
+      if (all) all.onchange = () => { boxes.forEach((b) => { b.checked = all.checked; }); refresh(); };
+      refresh();
+    };
+
+    const openArchive = () => {
+      const paths = $$('#files-list [data-sel]').filter((b) => b.checked).map((b) => b.dataset.sel);
+      if (!paths.length) { toast('Select at least one file or folder', 'error'); return; }
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const dest = cwd ? `${cwd}/archive-${stamp}.tar.gz` : `archive-${stamp}.tar.gz`;
+      const modal = openModal({
+        title: 'Create archive',
+        icon: 'inbox',
+        body: filesArchiveBodyHtml(dest),
+        foot: `<button class="btn" data-modal-close>Cancel</button><button class="btn primary" id="file-archive-save">${icon('check', 14)} Create archive</button>`,
+      });
+      const err = $('#file-archive-error', modal.el);
+      $('#file-archive-save', modal.el).onclick = async () => {
+        err.hidden = true;
+        try {
+          const r = await POST('/api/files/archive', { paths, dest: $('#file-archive-dest', modal.el).value.trim() });
+          modal.close();
+          toast(`Archive created: ${r.path}`);
+          await load();
+        } catch (e) { err.hidden = false; err.textContent = e.message; }
+      };
+    };
+
+    const extractArchive = async (path) => {
+      const base = path.split('/').pop().replace(/\.(tar\.gz|tgz|tar|zip)$/i, '');
+      const dest = cwd ? `${cwd}/${base}` : base;
+      const ok = await confirmDialog({
+        title: 'Extract archive',
+        message: `Extract ${path} into ${dest || '/'}?`,
+        confirmLabel: 'Extract',
+      });
+      if (!ok) return;
+      try {
+        const r = await POST('/api/files/extract', { path, dest });
+        toast(`Extracted to ${r.path}`);
+        await load();
+      } catch (e) { toast(e.message, 'error', 8000); }
+    };
+
+    const openPerm = (path, mode) => {
+      const modal = openModal({
+        title: `Permissions · ${path.split('/').pop()}`,
+        icon: 'key',
+        body: filesPermBodyHtml(path, mode),
+        foot: `<button class="btn" data-modal-close>Cancel</button><button class="btn primary" id="file-perm-save">Apply</button>`,
+      });
+      const err = $('#file-perm-error', modal.el);
+      $('#file-perm-save', modal.el).onclick = async () => {
+        const raw = $('#file-perm-mode', modal.el).value.trim();
+        err.hidden = true;
+        if (!/^[0-7]{3,4}$/.test(raw)) { err.hidden = false; err.textContent = 'Use 3 or 4 octal digits, e.g. 644 or 755.'; return; }
+        try {
+          await POST('/api/files/chmod', { path, mode: parseInt(raw, 8) });
+          modal.close();
+          toast('Permissions updated');
+          await load();
+        } catch (e) { err.hidden = false; err.textContent = e.message; }
+      };
+    };
+
+    const openCopy = (path) => {
+      const modal = openModal({
+        title: `Copy · ${path.split('/').pop()}`,
+        icon: 'copy',
+        body: filesCopyBodyHtml(path),
+        foot: `<button class="btn" data-modal-close>Cancel</button><button class="btn primary" id="file-copy-save">Copy</button>`,
+      });
+      const err = $('#file-copy-error', modal.el);
+      $('#file-copy-save', modal.el).onclick = async () => {
+        const dest = $('#file-copy-dest', modal.el).value.trim();
+        err.hidden = true;
+        if (!dest) { err.hidden = false; err.textContent = 'Enter a destination path.'; return; }
+        try {
+          await POST('/api/files/copy', { from: path, to: dest });
+          modal.close();
+          toast('Copied');
+          await load();
+        } catch (e) { err.hidden = false; err.textContent = e.message; }
+      };
     };
 
     const openRename = (path) => {
@@ -349,6 +460,7 @@ registerView('/files', {
     $('#file-refresh').onclick = () => load();
     $('#file-mkdir').onclick = () => openNew('folder');
     $('#file-newfile').onclick = () => openNew('file');
+    $('#file-archive').onclick = openArchive;
 
     const input = $('#file-upload');
     $('#file-upload-btn').onclick = () => input.click();

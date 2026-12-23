@@ -67,6 +67,12 @@ impl SessionStore {
         self.inner.lock().unwrap().remove(token);
     }
 
+    /// Drop every session belonging to a user (used when the account is
+    /// deleted or renamed, so old tokens cannot keep acting as them).
+    pub fn revoke_user(&self, user_id: i64) {
+        self.inner.lock().unwrap().retain(|_, s| s.user_id != user_id);
+    }
+
     /// Returns true if this IP may attempt a login (rate limit 8 failures / 5 min).
     pub fn allow_login_attempt(&self, ip: &str) -> bool {
         let mut map = self.login_failures.lock().unwrap();

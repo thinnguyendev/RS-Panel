@@ -29,6 +29,7 @@ const NAV_GROUPS = [
   ] },
   { label: 'System', items: [
     { path: '/security', label: 'Security', icon: 'shield' },
+    { path: '/accounts', label: 'Accounts', icon: 'users' },
     { path: '/audit', label: 'Activity', icon: 'activity' },
     { path: '/settings', label: 'Settings', icon: 'settings' },
   ] },

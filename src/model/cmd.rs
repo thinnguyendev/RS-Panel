@@ -40,7 +40,17 @@ impl CmdOut {
 }
 
 pub async fn run(program: &str, args: &[&str], timeout: Duration) -> Res<CmdOut> {
-    run_full(program, args, &[], None, timeout).await
+    run_full(std::path::Path::new("."), program, args, &[], None, timeout).await
+}
+
+/// Run a command with a working directory.
+pub async fn run_in(
+    dir: &std::path::Path,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Res<CmdOut> {
+    run_full(dir, program, args, &[], None, timeout).await
 }
 
 pub async fn run_env(
@@ -49,7 +59,7 @@ pub async fn run_env(
     env: &[(&str, &str)],
     timeout: Duration,
 ) -> Res<CmdOut> {
-    run_full(program, args, env, None, timeout).await
+    run_full(std::path::Path::new("."), program, args, env, None, timeout).await
 }
 
 pub async fn run_input(
@@ -58,10 +68,11 @@ pub async fn run_input(
     input: &str,
     timeout: Duration,
 ) -> Res<CmdOut> {
-    run_full(program, args, &[], Some(input), timeout).await
+    run_full(std::path::Path::new("."), program, args, &[], Some(input), timeout).await
 }
 
 async fn run_full(
+    dir: &std::path::Path,
     program: &str,
     args: &[&str],
     env: &[(&str, &str)],
@@ -69,6 +80,7 @@ async fn run_full(
     timeout: Duration,
 ) -> Res<CmdOut> {
     let mut cmd = Command::new(program);
+    cmd.current_dir(dir);
     cmd.args(args);
     cmd.envs(env.iter().copied());
     cmd.stdin(if input.is_some() {

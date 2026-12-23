@@ -55,6 +55,7 @@ function filesPageHtml() {
             <button class="btn sm" id="file-mkdir">${icon('folder', 14)} Folder</button>
             <button class="btn sm" id="file-upload-btn">${icon('upload', 14)} Upload</button>
             <input type="file" id="file-upload" multiple hidden>
+            <button class="btn sm" id="file-archive" hidden>${icon('inbox', 14)} Archive</button>
             <button class="icon-btn" id="file-refresh" title="Refresh" aria-label="Refresh">${icon('refresh', 16)}</button>
           </div>
         </div>
@@ -88,6 +89,7 @@ function filesNoMatchHtml(q) {
 function filesTableHtml(entries) {
   const rows = entries.map((f) => `
         <tr>
+          <td class="file-check"><input type="checkbox" data-sel="${esc(f.path)}" aria-label="Select ${esc(f.name)}"></td>
           <td>
             ${f.is_dir
               ? `<a href="#" data-dir="${esc(f.path)}" class="file-name"><span class="file-ico dir">${icon('folder', 17)}</span>${esc(f.name)}${f.symlink ? ' <span class="badge">link</span>' : ''}</a>`
@@ -100,14 +102,22 @@ function filesTableHtml(entries) {
             <div class="row-actions">
               ${f.is_dir ? '' : `<button class="btn sm" data-edit="${esc(f.path)}" title="Edit" aria-label="Edit">${icon('edit', 14)}</button>`}
               ${f.is_dir ? '' : `<button class="btn sm" data-dl="${esc(f.path)}" title="Download" aria-label="Download">${icon('download', 14)}</button>`}
+              ${isArchive(f.name) ? `<button class="btn sm" data-extract="${esc(f.path)}" title="Extract here" aria-label="Extract here">${icon('inbox', 14)}</button>` : ''}
+              <button class="btn sm" data-perm="${esc(f.path)}" data-mode="${(f.mode || 0).toString(8)}" title="Permissions" aria-label="Permissions">${icon('key', 14)}</button>
+              <button class="btn sm" data-copy="${esc(f.path)}" title="Copy to…" aria-label="Copy to…">${icon('copy', 14)}</button>
               <button class="btn sm" data-rename="${esc(f.path)}" title="Rename" aria-label="Rename">${icon('pencil', 14)}</button>
               <button class="btn sm danger" data-del="${esc(f.path)}" title="Delete" aria-label="Delete">${icon('trash', 14)}</button>
             </div>
           </td>
         </tr>`).join('');
-  return `<div class="table-wrap"><table class="data">
-            <thead><tr><th>Name</th><th class="num">Size</th><th>Modified</th><th>Mode</th><th style="width:1%">Actions</th></tr></thead>
+  return `<div class="table-wrap"><table class="data files-table">
+            <thead><tr><th class="file-check"><input type="checkbox" id="files-sel-all" aria-label="Select all"></th><th>Name</th><th class="num">Size</th><th>Modified</th><th>Mode</th><th style="width:1%">Actions</th></tr></thead>
             <tbody>${rows}</tbody></table></div>`;
+}
+
+function isArchive(name) {
+  const l = String(name || '').toLowerCase();
+  return l.endsWith('.tar.gz') || l.endsWith('.tgz') || l.endsWith('.tar') || l.endsWith('.zip');
 }
 
 /* The editor modal: a full-height code editor with language, position and
@@ -162,6 +172,42 @@ function filesNewFolderBodyHtml() {
               <label for="file-new-name">Folder name</label>
               <input class="input mono" id="file-new-name" placeholder="assets" autocomplete="off" spellcheck="false" required>
               <span class="hint">Relative to the folder you are in.</span>
+            </div>
+          </div>`;
+}
+
+function filesPermBodyHtml(path, mode) {
+  return `
+          <div class="form-error" id="file-perm-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-perm-mode">Mode (octal, e.g. 644 or 755)</label>
+              <input class="input mono" id="file-perm-mode" value="${esc(mode)}" autocomplete="off" spellcheck="false" maxlength="4">
+              <span class="hint">Applies to <span class="mono">${esc(path)}</span>.</span>
+            </div>
+          </div>`;
+}
+
+function filesCopyBodyHtml(path) {
+  return `
+          <div class="form-error" id="file-copy-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-copy-dest">Destination path</label>
+              <input class="input mono" id="file-copy-dest" value="${esc(path + '.copy')}" autocomplete="off" spellcheck="false">
+              <span class="hint">Relative to the managed root. The destination must not exist yet.</span>
+            </div>
+          </div>`;
+}
+
+function filesArchiveBodyHtml(dest) {
+  return `
+          <div class="form-error" id="file-archive-error" hidden></div>
+          <div class="form-stack">
+            <div class="field">
+              <label for="file-archive-dest">Archive path</label>
+              <input class="input mono" id="file-archive-dest" value="${esc(dest)}" autocomplete="off" spellcheck="false">
+              <span class="hint">The selected entries are packed into a .tar.gz inside the managed root.</span>
             </div>
           </div>`;
 }
