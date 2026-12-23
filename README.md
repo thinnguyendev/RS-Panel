@@ -22,7 +22,9 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
 | **Files & terminal** | Sandboxed file manager with an editable path bar, breadcrumbs, upload, rename, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
 | **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
-| **Panel security** | Secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. |
+| **Software (plugins)** | Installed stack components (Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, OpenSSH, Fail2Ban, UFW, RSPanel): versions, service state, start/stop/restart/reload, boot enable/disable, config test (`nginx -t`, `php-fpm -t`, `sshd -t`, `fail2ban-client -t`) and a syntax-highlighted config editor that validates and rolls back on failure. |
+| **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. |
+| **Panel security** | Secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
 The backend is a single static binary (~6.7 MB release, no Python/Node runtime).
 The frontend ships as static assets with **no build step**.
@@ -234,6 +236,8 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
 - Docker / apps / files / monitoring / domains (Caddy): see `src/main.rs`
 - WebSockets: `ws://host<entrance>/ws/metrics`, `ws://host<entrance>/ws/terminal`
+- Software: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
+- Security: `GET /api/security/{overview,ports,connections,ssh,fail2ban,ssh-attempts,firewall-events,access,accounts}`
 
 ## Security notes
 
@@ -248,6 +252,16 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   shell string interpolation of user input.
 - The panel runs as root to manage the stack. The terminal drops privileges when
   `terminal_user` is set. Protect the entrance path like a password.
+- Every `/api/plugins/*` and `/api/security/*` handler requires a session; the
+  only unauthenticated route is `/api/auth/status` (login-state probe) plus the
+  auth endpoints themselves.
+- Config edits from the Software page write the file, run the component's
+  config test, and restore the previous file when the test rejects it.
+- Response headers: `Content-Security-Policy` with `script-src 'self'` (the
+  theme bootstrap is an external file, no inline scripts), `X-Frame-Options:
+  DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Permissions-Policy` (camera/microphone/geolocation/payment off) and
+  `Cross-Origin-Opener-Policy: same-origin`.
 
 ## Limitations
 

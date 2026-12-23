@@ -49,7 +49,7 @@ function dashboardStyles() {
 
 /* Attention strip: the screen's "is anything wrong" answer in one line.
    Only real problems are flagged; a calm server shows a single "All clear". */
-function dashboardAttentionHtml({ info, services = [], sites = [], certs = [] }) {
+function dashboardAttentionHtml({ info, services = [], sites = [], certs = [], security = null }) {
   const flags = [];
   const down = services.filter((s) => !s.active);
   if (services.length && down.length) {
@@ -70,15 +70,22 @@ function dashboardAttentionHtml({ info, services = [], sites = [], certs = [] })
     const d = info.disks.filter((x) => x.percent > 85);
     flags.push(`<span class="attn-item">disk <b>${Math.round(Math.max(...d.map((x) => x.percent)))}%</b> on <span class="mono">${esc(d[0].mount)}</span></span>`);
   }
+  if (security && security.checks) {
+    const bad = security.checks.filter((c) => !c.ok);
+    if (bad.length) {
+      flags.push(`<span class="attn-item">security <b>${bad.length}</b> check${bad.length === 1 ? '' : 's'}</span>`);
+    }
+  }
 
   if (!flags.length) {
     const parts = [];
     if (services.length) parts.push(`<span class="attn-item">${services.filter((s) => s.active).length}/${services.length} services up</span>`);
     if (sites.length) parts.push(`<span class="attn-item">${sites.length} site${sites.length === 1 ? '' : 's'} up</span>`);
     if (certs.length) parts.push(`<span class="attn-item">${certs.length} cert${certs.length === 1 ? '' : 's'} healthy</span>`);
+    if (security) parts.push(`<span class="attn-item">security ${security.score}/${security.score_max}</span>`);
     return `<div class="attention"><span class="attn-flag ok">${icon('check', 15)}All clear</span>${parts.map((p) => `<span class="attn-item">·</span>${p}`).join('')}</div>`;
   }
-  return `<div class="attention"><span class="attn-flag bad">${icon('alert', 15)}Needs attention</span>${flags.join('<span class="attn-item">·</span>')}<a href="#/services" style="margin-left:auto">Services</a></div>`;
+  return `<div class="attention"><span class="attn-flag bad">${icon('alert', 15)}Needs attention</span>${flags.join('<span class="attn-item">·</span>')}<a href="#/security" style="margin-left:auto">Review</a></div>`;
 }
 
 function dashboardStatsHtml(info, panel = {}, metaVersion = '') {

@@ -179,6 +179,25 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/ftp", get(view::hosting_api::list_ftp).post(view::hosting_api::create_ftp))
         .route("/ftp/{login}/password", post(view::hosting_api::ftp_password))
         .route("/ftp/{login}", axum::routing::delete(view::hosting_api::delete_ftp))
+        // plugins (software components) and security overview
+        .route("/plugins", get(view::plugins_api::list_plugins))
+        .route("/plugins/{id}", get(view::plugins_api::plugin_detail))
+        .route("/plugins/{id}/action/{action}", post(view::plugins_api::plugin_action))
+        .route("/plugins/{id}/test", post(view::plugins_api::plugin_test))
+        .route(
+            "/plugins/{id}/config",
+            get(view::plugins_api::plugin_config_get).put(view::plugins_api::plugin_config_put),
+        )
+        .route("/plugins/{id}/config/test", post(view::plugins_api::plugin_config_test))
+        .route("/security/overview", get(view::plugins_api::security_overview))
+        .route("/security/ports", get(view::plugins_api::security_ports))
+        .route("/security/connections", get(view::plugins_api::security_connections))
+        .route("/security/ssh", get(view::plugins_api::security_ssh))
+        .route("/security/fail2ban", get(view::plugins_api::security_fail2ban))
+        .route("/security/ssh-attempts", get(view::plugins_api::security_ssh_attempts))
+        .route("/security/firewall-events", get(view::plugins_api::security_firewall_events))
+        .route("/security/access", get(view::plugins_api::security_access))
+        .route("/security/accounts", get(view::plugins_api::security_accounts))
         // files
         .route("/files/list", get(view::api::files_list))
         .route("/files/tree", get(view::api::files_tree_route))
@@ -276,6 +295,20 @@ async fn security_headers(
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        ),
+    );
+    h.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
+    );
+    h.insert(
+        header::HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
     h.insert(
         header::STRICT_TRANSPORT_SECURITY,
         HeaderValue::from_static("max-age=31536000; includeSubDomains"),

@@ -9,7 +9,7 @@ registerView('/', {
   async render(root) {
     root.innerHTML = dashboardPageHtml();
 
-    const st = { info: null, history: [], timer: null, ws: null, services: [], sites: [], certs: [] };
+    const st = { info: null, history: [], timer: null, ws: null, services: [], sites: [], certs: [], security: null };
 
     const renderStats = () => {
       const info = st.info;
@@ -35,19 +35,22 @@ registerView('/', {
         services: st.services,
         sites: st.sites,
         certs: st.certs,
+        security: st.security,
       });
     };
 
     /* Attention data changes slowly; it does not need the 5 s metrics cadence. */
     const loadAttention = async () => {
       try {
-        const [svc, sites] = await Promise.all([
+        const [svc, sites, sec] = await Promise.all([
           GET('/api/services').catch(() => ({ services: [] })),
           GET('/api/sites').catch(() => ({ sites: [] })),
+          GET('/api/security/overview').catch(() => null),
         ]);
         st.services = svc.services || [];
         st.sites = sites.sites || [];
         st.certs = st.sites.map((s) => s.status?.cert).filter(Boolean);
+        st.security = sec || null;
         renderAttention();
       } catch { /* leave the strip as-is */ }
     };

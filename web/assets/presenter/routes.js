@@ -19,6 +19,7 @@ const NAV_GROUPS = [
     { path: '/docker', label: 'Docker', icon: 'box' },
     { path: '/apps', label: 'Apps', icon: 'layers' },
     { path: '/services', label: 'Services', icon: 'activity' },
+    { path: '/plugins', label: 'Software', icon: 'layers' },
   ] },
   { label: 'Server', items: [
     { path: '/files', label: 'Files', icon: 'folder' },
@@ -27,6 +28,7 @@ const NAV_GROUPS = [
     { path: '/firewall', label: 'Firewall', icon: 'shield' },
   ] },
   { label: 'System', items: [
+    { path: '/security', label: 'Security', icon: 'shield' },
     { path: '/audit', label: 'Activity', icon: 'activity' },
     { path: '/settings', label: 'Settings', icon: 'settings' },
   ] },

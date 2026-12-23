@@ -11,17 +11,7 @@
 <link rel="stylesheet" href="assets/vendor/codemirror/addon/dialog/dialog.min.css">
 <link rel="stylesheet" href="assets/vendor/codemirror/addon/fold/foldgutter.min.css">
 <link rel="stylesheet" href="assets/css/app.css">
-<script>
-  // Apply the saved theme before first paint to avoid a flash.
-  (function () {
-    try {
-      var pref = localStorage.getItem('rspanel.theme') || 'auto';
-      var dark = pref === 'dark' || (pref === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-      document.documentElement.dataset.themePref = pref;
-    } catch (e) { document.documentElement.dataset.theme = 'light'; }
-  })();
-</script>
+<script src="assets/model/theme-init.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -86,6 +76,8 @@
 <script src="assets/view/pages/databases.js"></script>
 <script src="assets/view/pages/cron.js"></script>
 <script src="assets/view/pages/firewall.js"></script>
+<script src="assets/view/pages/plugins.js"></script>
+<script src="assets/view/pages/security.js"></script>
 <script src="assets/view/pages/ftp.js"></script>
 <!-- presenter -->
 <script src="assets/presenter/routes.js"></script>
@@ -103,6 +95,8 @@
 <script src="assets/presenter/pages/databases.js"></script>
 <script src="assets/presenter/pages/cron.js"></script>
 <script src="assets/presenter/pages/firewall.js"></script>
+<script src="assets/presenter/pages/plugins.js"></script>
+<script src="assets/presenter/pages/security.js"></script>
 <script src="assets/presenter/pages/ftp.js"></script>
 <script src="assets/presenter/boot.js"></script>
 </body>
