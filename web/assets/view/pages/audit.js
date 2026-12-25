@@ -80,6 +80,8 @@ const AUDIT_ACTION_LABELS = {
   site_create: 'Created website',
   site_update: 'Updated website',
   site_delete: 'Deleted website',
+  site_state: 'Changed website availability',
+  site_aliases: 'Updated website aliases',
 };
 
 function auditToneFor(action) {

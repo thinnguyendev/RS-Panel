@@ -12,7 +12,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 
 | Area | What RS Panel gives you |
 |---|---|
-| **Websites** | Lists your existing Nginx vhosts (imported read-only so their custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Access/error log viewer. |
+| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. |
 | **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
 | **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
 | **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. |
@@ -152,10 +152,13 @@ user = "root"
 password = "change-me"
 ```
 
-Existing vhosts are **imported read-only**: RS Panel shows their domains, type,
-root and certificate state, but will not rewrite or delete them, so custom
-`include`/rewrite rules (WordPress, proxies, headers) are safe. Sites created in
-RS Panel are marked *Managed* and are fully editable.
+Existing vhosts are **imported**: RS Panel shows their domains, type, root
+and certificate state. Their Nginx file is not regenerated, so custom
+`include`/rewrite rules (WordPress, proxies, headers) are safe. Imported sites
+can still be paused (Active / Maintenance / Suspended), have their `server_name`
+lines edited, be inspected, and be deleted (the vhost is backed up first; the
+certificate directory is left in place). Sites created in RS Panel are marked
+*Managed* and are fully editable, including type, root and extra directives.
 
 ### Migrating from aaPanel
 
@@ -232,7 +235,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 
 - Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`
 - Health: `GET /api/health` (Docker, Nginx/Caddy, hosting, entrance, version)
-- Hosting: `GET|POST /api/sites`, `PUT|DELETE /api/sites/{name}`, `POST /api/sites/sync`, `GET /api/sites/logs/{name}`
+- Hosting: `GET|POST /api/sites`, `GET|PUT|DELETE /api/sites/{name}`, `POST /api/sites/sync`, `GET /api/sites/logs/{name}`, `GET /api/sites/{name}/vhost`, `PUT /api/sites/{name}/state`, `PUT /api/sites/{name}/aliases`
 - SSL: `GET /api/ssl`, `POST /api/sites/{name}/ssl/issue`, `POST /api/sites/{name}/ssl/cert`, `POST /api/ssl/renew`
 - Services: `GET /api/services`, `GET /api/services/{name}/status`, `POST /api/services/{name}/action/{start|stop|restart|enable|disable}`
 - Databases: `GET /api/databases`, `POST /api/databases/mysql|postgres`, `DELETE /api/databases/mysql|postgres/{name}`, `POST /api/databases/.../{name}/backup`, `GET /api/databases/backups`

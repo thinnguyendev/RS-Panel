@@ -27,17 +27,19 @@ registerView('/sites', {
       $('#site-list').innerHTML = sitesTableHtml(list);
 
       $$('#site-list [data-logs]').forEach((b) => { b.onclick = () => showSiteLogs(b.dataset.logs); });
-      $$('#site-list [data-edit]').forEach((b) => { b.onclick = () => siteForm(sites.find((x) => x.name === b.dataset.edit)); });
-      $$('#site-list [data-del]').forEach((b) => {
+      $$('#site-list [data-settings]').forEach((b) => { b.onclick = () => { location.hash = '#/site/' + encodeURIComponent(b.dataset.settings); }; });
+      $$('#site-list [data-toggle]').forEach((b) => {
         b.onclick = async () => {
-          const name = b.dataset.del;
-          if (!(await confirmDialog({ title: 'Delete website', message: `Delete ${name} from RSPanel and remove its Nginx vhost? Files are kept unless you tick the box in the dialog that follows.`, confirmLabel: 'Continue', danger: true }))) return;
-          const deleteFiles = await confirmDialog({ title: 'Delete files too?', message: `Also delete the document root of ${name}? This cannot be undone.`, confirmLabel: 'Delete files', danger: true });
+          const name = b.dataset.toggle;
+          const paused = b.dataset.paused === '1';
+          const next = paused ? 'active' : 'suspended';
+          if (!paused && !(await confirmDialog({ title: `Pause ${name}?`, message: 'Visitors will get a 503 “site suspended” page until you serve it again. Its configuration and certificate are kept.', confirmLabel: 'Pause website' }))) return;
+          b.disabled = true;
           try {
-            await DEL(`/api/sites/${encodeURIComponent(name)}?delete_files=${deleteFiles}`);
-            toast('Website deleted');
+            await PUT(`/api/sites/${encodeURIComponent(name)}/state`, { state: next, message: '' });
+            toast(next === 'active' ? `${name} is serving again` : `${name} paused`);
             await load();
-          } catch (e) { toast(e.message, 'error'); }
+          } catch (e) { toast(e.message, 'error'); b.disabled = false; }
         };
       });
     };
@@ -70,10 +72,6 @@ registerView('/sites', {
 
     const siteForm = (site) => {
       const isNew = !site;
-      if (!isNew && !site.managed) {
-        toast('Imported sites are read-only to protect their custom Nginx configuration', 'error');
-        return;
-      }
       const s = site || { name: '', root: '', kind: 'static', proxy_target: '', php_version: '', redirect_url: '', ssl: true, ssl_mode: 'acme', aliases: [], extra: '' };
       const modal = openModal({
         title: isNew ? 'Add website' : `Edit ${s.name}`,

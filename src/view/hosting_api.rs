@@ -80,6 +80,8 @@ impl SiteReq {
             extra: self.extra,
             managed: true,
             created_at: String::new(),
+            state: "active".into(),
+            maintenance_message: String::new(),
         }
     }
 }
@@ -154,10 +156,10 @@ pub async fn delete_site(
     Query(q): Query<DeleteSiteQuery>,
 ) -> Res<Json<Value>> {
     hosting_required(&state)?;
-    hosting::delete_site(&state, &name, q.delete_files).await?;
+    let result = hosting::delete_site(&state, &name, q.delete_files).await?;
     let _ = hosting::nginx_reload(&state).await;
-    state.db.audit(&user.username, "site_delete", &name)?;
-    Ok(Json(json!({ "ok": true })))
+    state.db.audit(&user.username, "site_delete", &format!("{name} delete_files={}", q.delete_files))?;
+    Ok(Json(result))
 }
 
 pub async fn nginx_sync(
@@ -694,4 +696,105 @@ pub async fn delete_ftp(
     let r = crate::model::ftp::delete(&state, &login).await?;
     state.db.audit(&user.username, "ftp_delete", &login)?;
     Ok(Json(r))
+}
+
+// ---------------- site detail / availability ----------------
+
+/// Everything the per-site settings page needs.
+pub async fn site_detail(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+    Path(name): Path<String>,
+) -> Res<Json<Value>> {
+    hosting_required(&state)?;
+    let site = hosting::get_site(&state, &name)?;
+    let h = require_hosting(&state)?;
+    let vhost = std::path::Path::new(&h.vhost_dir).join(format!("{}.conf", site.name));
+    let meta = std::fs::metadata(&vhost).ok();
+    let backup_dir = state.cfg.data_path("vhost-backups");
+    let backups: Vec<String> = std::fs::read_dir(&backup_dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.starts_with(&format!("{}-", site.name)))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "site": site,
+        "status": hosting::site_status(&state, &site),
+        "root_exists": hosting::root_exists(&site),
+        "vhost": {
+            "path": vhost,
+            "exists": meta.is_some(),
+            "size": meta.as_ref().map(|m| m.len()),
+            "modified": meta.as_ref().and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+        },
+        "log_path": format!("{}/{}.log", h.logs_dir, site.name),
+        "error_log_path": format!("{}/{}.error.log", h.logs_dir, site.name),
+        "vhost_backups": backups,
+        "public_ip": state.cfg.public_ip.clone(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SiteStateReq {
+    pub state: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Suspend, enable maintenance mode or reactivate a site.
+pub async fn site_set_state(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(name): Path<String>,
+    Json(req): Json<SiteStateReq>,
+) -> Res<Json<Value>> {
+    hosting_required(&state)?;
+    let updated = hosting::set_state(&state, &name, &req.state, &req.message).await?;
+    state.db.audit(&user.username, "site_state", &format!("{name} -> {}", req.state))?;
+    Ok(Json(json!({
+        "site": updated,
+        "status": hosting::site_status(&state, &updated),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SiteAliasesReq {
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Edit the hostnames a site answers on (works for imported sites too).
+pub async fn site_set_aliases(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(name): Path<String>,
+    Json(req): Json<SiteAliasesReq>,
+) -> Res<Json<Value>> {
+    hosting_required(&state)?;
+    let updated = hosting::set_aliases(&state, &name, req.aliases).await?;
+    state.db.audit(&user.username, "site_aliases", &format!("{name} -> {}", updated.aliases.join(", ")))?;
+    Ok(Json(json!({
+        "site": updated,
+        "status": hosting::site_status(&state, &updated),
+    })))
+}
+
+/// Read-only Nginx vhost content for the site settings page.
+pub async fn site_vhost(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+    Path(name): Path<String>,
+) -> Res<Json<Value>> {
+    hosting_required(&state)?;
+    let site = hosting::get_site(&state, &name)?;
+    let h = require_hosting(&state)?;
+    let path = std::path::Path::new(&h.vhost_dir).join(format!("{}.conf", site.name));
+    let content = tokio::fs::read_to_string(&path).await.map_err(|_| {
+        AppError::new(StatusCode::NOT_FOUND, "the site's Nginx configuration file is missing")
+    })?;
+    Ok(Json(json!({ "path": path, "content": content })))
 }

@@ -27,6 +27,8 @@ function siteFacts(s) {
 function siteAttention(s) {
   const c = s.status?.cert;
   const marks = [];
+  if (s.state === 'suspended') marks.push(badge('Suspended', 'amber'));
+  else if (s.state === 'maintenance') marks.push(badge('Maintenance', 'amber'));
   if (s.root_exists === false) marks.push(badge('Root missing', 'amber'));
   if (s.ssl && !c) marks.push(badge('No certificate', 'red'));
   else if (s.ssl && c && c.days_left <= 0) marks.push(badge('Expired', 'red'));
@@ -66,8 +68,9 @@ function sitesSummaryText(sites) {
   const expiring = sites.filter((s) => s.status?.cert && s.status.cert.days_left <= 21).length;
   const imported = sites.filter((s) => !s.managed).length;
   const importedNote = imported === sites.length && sites.length > 0 ? ' · all imported' : imported ? ` · ${imported} imported` : '';
+  const paused = sites.filter((s) => s.state === 'suspended' || s.state === 'maintenance').length;
   return sites.length
-    ? `${sites.length} website${sites.length === 1 ? '' : 's'} · ${https} HTTPS${expiring ? ` · ${expiring} certificate${expiring === 1 ? '' : 's'} expiring` : ''}${importedNote}`
+    ? `${sites.length} website${sites.length === 1 ? '' : 's'} · ${https} HTTPS${paused ? ` · ${paused} paused` : ''}${expiring ? ` · ${expiring} certificate${expiring === 1 ? '' : 's'} expiring` : ''}${importedNote}`
     : 'No websites found';
 }
 
@@ -88,16 +91,16 @@ function sitesTableHtml(list) {
           ${list.map((s) => `
             <tr>
               <td>
-                <div class="cell-title">${esc(s.name)}${s.managed ? ` ${badge('Managed', 'green')}` : ''}</div>
-                <div class="cell-sub">${siteFacts(s)}${s.aliases?.length ? ` · ${esc(s.aliases.join(', '))}` : ''}</div>
+                <a class="cell-title" href="#/site/${encodeURIComponent(s.name)}" data-edit="${esc(s.name)}">${esc(s.name)}</a>
+                <div class="cell-sub">${siteFacts(s)}${s.aliases?.length ? ` · ${esc(s.aliases.join(', '))}` : ''}${s.managed ? ' · managed' : ''}</div>
               </td>
               <td class="mono sub">${esc(s.root)}</td>
-              <td class="sub">${siteSslText(s)} ${siteAttention(s)}</td>
+              <td class="sub">${s.state === 'active' ? siteSslText(s) : ''} ${siteAttention(s)}</td>
               <td>
                 <div class="row-actions">
-                  <button class="btn sm" data-logs="${esc(s.name)}" title="View access logs" aria-label="View access logs">${icon('file', 14)} Logs</button>
-                  ${s.managed ? `<button class="btn sm" data-edit="${esc(s.name)}" title="Edit website" aria-label="Edit website">${icon('edit', 14)}</button>
-                  <button class="btn sm danger" data-del="${esc(s.name)}" title="Delete website" aria-label="Delete website">${icon('trash', 14)}</button>` : ''}
+                  <button class="btn sm" data-settings="${esc(s.name)}" title="Website settings" aria-label="Website settings">${icon('settings', 14)} Settings</button>
+                  <button class="btn sm" data-toggle="${esc(s.name)}" data-paused="${s.state !== 'active' ? '1' : ''}" title="${s.state === 'active' ? 'Pause website' : 'Serve website again'}" aria-label="${s.state === 'active' ? 'Pause website' : 'Serve website again'}">${icon(s.state === 'active' ? 'stop' : 'play', 14)}</button>
+                  <button class="btn sm" data-logs="${esc(s.name)}" title="View access logs" aria-label="View access logs">${icon('file', 14)}</button>
                 </div>
               </td>
             </tr>`).join('')}
@@ -121,7 +124,7 @@ function siteLogLinesHtml(lines, size, file) {
     : emptyState('file', 'No log entries', 'There are no log lines for this site yet.');
 }
 
-function siteFormBodyHtml(s, isNew) {
+function siteFormBodyHtml(s, isNew, hideAliases = false) {
   return `
           <div class="form-error" id="site-form-error" hidden></div>
           <input type="hidden" id="site-name" value="${esc(s.name)}">
@@ -131,10 +134,10 @@ function siteFormBodyHtml(s, isNew) {
               <input class="input" id="site-domain" value="${esc(s.name)}" placeholder="example.com" ${isNew ? '' : 'disabled'} autocomplete="off" spellcheck="false">
               <div class="hint">${isNew ? 'DNS must already point at this server. The domain is also used as the website name.' : 'The domain cannot be changed. Create a new website to rename it.'}</div>
             </div>
-            <div class="field">
+            ${hideAliases ? '' : `<div class="field">
               <label for="site-aliases">Aliases <span class="muted">(comma separated)</span></label>
               <input class="input" id="site-aliases" value="${esc((s.aliases || []).join(', '))}" placeholder="www.example.com" autocomplete="off" spellcheck="false">
-            </div>
+            </div>`}
             <div class="field">
               <label for="site-kind">Type</label>
               <select class="input" id="site-kind">

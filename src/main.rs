@@ -146,8 +146,13 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/sites/logs/{name}", get(view::hosting_api::site_logs))
         .route(
             "/sites/{name}",
-            axum::routing::put(view::hosting_api::update_site).delete(view::hosting_api::delete_site),
+            get(view::hosting_api::site_detail)
+                .put(view::hosting_api::update_site)
+                .delete(view::hosting_api::delete_site),
         )
+        .route("/sites/{name}/vhost", get(view::hosting_api::site_vhost))
+        .route("/sites/{name}/state", axum::routing::put(view::hosting_api::site_set_state))
+        .route("/sites/{name}/aliases", axum::routing::put(view::hosting_api::site_set_aliases))
         .route("/sites/{name}/ssl/issue", post(view::hosting_api::issue_cert))
         .route("/sites/{name}/ssl/cert", post(view::hosting_api::upload_cert))
         .route("/nginx/status", get(view::hosting_api::nginx_status))

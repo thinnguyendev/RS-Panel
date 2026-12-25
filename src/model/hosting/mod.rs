@@ -46,6 +46,21 @@ pub struct Site {
     pub managed: bool,
     #[serde(default)]
     pub created_at: String,
+    /// "active", "suspended" or "maintenance". Non-active states serve a 503
+    /// state page instead of the site (with Retry-After for maintenance).
+    #[serde(default = "default_state")]
+    pub state: String,
+    /// Optional text shown on the maintenance/suspended page.
+    #[serde(default)]
+    pub maintenance_message: String,
+}
+
+fn default_state() -> String {
+    "active".into()
+}
+
+fn valid_state(s: &str) -> bool {
+    matches!(s, "active" | "suspended" | "maintenance")
 }
 
 fn default_kind() -> String {
@@ -184,6 +199,11 @@ pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
         if !valid_domain(&name) {
             continue;
         }
+        // Skip files that are not websites (upstream-only snippets, maps, etc.):
+        // they have no server_name and no document root.
+        if scan.domains.is_empty() && scan.root.is_empty() {
+            continue;
+        }
         let aliases: Vec<String> = scan.domains.iter().filter(|d| **d != name).cloned().collect();
         let kind = if scan.proxy {
             "proxy".to_string()
@@ -211,12 +231,27 @@ pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
             extra: String::new(),
             managed: panel_managed,
             created_at: crate::model::db::now(),
+            state: "active".into(),
+            maintenance_message: String::new(),
         });
         changed = true;
     }
     // Drop imported entries whose vhost is gone (e.g. renamed or removed by hand).
     let before = sites.len();
-    sites.retain(|s| s.name != "zz-rspanel" && (s.managed || vhost_path(h, &s.name).exists()));
+    sites.retain(|s| {
+        if s.name == "zz-rspanel" || !valid_domain(&s.name) {
+            return false;
+        }
+        if s.managed {
+            return true;
+        }
+        let path = vhost_path(h, &s.name);
+        if !path.exists() {
+            return false;
+        }
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        !scan_vhost(&content).domains.is_empty()
+    });
     if sites.len() != before {
         changed = true;
     }
@@ -252,6 +287,9 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
     let h = hosting(state)?;
     if !valid_domain(&site.name) {
         return Err(AppError::bad("invalid site name"));
+    }
+    if site.state == "suspended" || site.state == "maintenance" {
+        return render_state_vhost(state, site);
     }
     let mut out = String::new();
     out.push_str("# Managed by RSPanel — edits made here are overwritten.\n\n");
@@ -350,10 +388,156 @@ fn render_headers(name: &str) -> String {
     format!("    access_log /www/wwwlogs/{name}.log;\n    error_log /www/wwwlogs/{name}.error.log;\n")
 }
 
-pub fn validate_site_input(site: &Site) -> Res<()> {
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The page served while a site is suspended or under maintenance. It is
+/// written to `<data_dir>/site-state/<name>.html` and served by Nginx with the
+/// original 503 status through `error_page`.
+pub fn state_page_html(site: &Site) -> String {
+    let (title, message) = if site.state == "maintenance" {
+        let msg = site.maintenance_message.trim();
+        (
+            "Under maintenance",
+            if msg.is_empty() {
+                "This site is temporarily unavailable while it is being updated. Please check back shortly."
+            } else {
+                msg
+            },
+        )
+    } else {
+        ("Site suspended", "This site has been suspended by its administrator.")
+    };
+    format!(
+        "<!doctype html>\n<html lang=en>\n<head>\n<meta charset=utf-8>\n<meta name=viewport content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<style>body{{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#f5f5f4;color:#1c1c1a;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px}}main{{max-width:32rem}}h1{{font-size:1.4rem;font-weight:600;margin:0 0 .6rem}}p{{color:#57534e;line-height:1.6;margin:0}}</style>\n</head>\n<body>\n<main>\n<h1>{}</h1>\n<p>{}</p>\n</main>\n</body>\n</html>\n",
+        esc_html(title),
+        esc_html(title),
+        esc_html(message)
+    )
+}
+
+fn state_dir(state: &State) -> PathBuf {
+    state.cfg.data_path("site-state")
+}
+
+/// The vhost used while the site is suspended or under maintenance. It keeps
+/// the original hostnames and TLS certificate but returns 503 for every path.
+pub fn render_state_vhost(state: &State, site: &Site) -> Res<String> {
+    let h = hosting(state)?;
+    validate_state_site(site)?;
+    let dir = state_dir(state);
+    std::fs::create_dir_all(&dir)?;
+    let page = dir.join(format!("{}.html", site.name));
+    std::fs::write(&page, state_page_html(site))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o644));
+    }
+    let mut domains = vec![site.name.clone()];
+    for a in &site.aliases {
+        if valid_domain(a) && !domains.contains(a) {
+            domains.push(a.clone());
+        }
+    }
+    let cert = cert_dir(h, &site.name);
+    let has_cert = site.ssl
+        && site.ssl_mode != "none"
+        && cert.join("fullchain.pem").exists()
+        && cert.join("privkey.pem").exists();
+    let mut out = String::from("# Managed by RSPanel — site availability override.\n\n");
+    out.push_str("server {\n");
+    out.push_str("    listen 80;\n    listen [::]:80;\n");
+    if has_cert {
+        out.push_str("    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
+    }
+    out.push_str(&format!("    server_name {};\n", domains.join(" ")));
+    if has_cert {
+        out.push_str(&format!("    ssl_certificate {};\n", cert.join("fullchain.pem").display()));
+        out.push_str(&format!("    ssl_certificate_key {};\n", cert.join("privkey.pem").display()));
+        out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
+        out.push_str("    ssl_session_cache shared:SSL:10m;\n");
+    }
+    // The state page is served from the panel's own state directory through
+    // an internal location, so the site's document root is not needed here
+    // (imported vhosts may not even have one).
+    out.push_str("    charset utf-8;\n");
+    if site.state == "maintenance" {
+        out.push_str("    add_header Retry-After 3600 always;\n");
+    }
+    out.push_str("    add_header Cache-Control \"no-store\" always;\n");
+    out.push_str("    error_page 503 /__rspanel_state.html;\n");
+    out.push_str("    location = /__rspanel_state.html {\n        internal;\n");
+    out.push_str(&format!("        root {};\n", dir.display()));
+    out.push_str(&format!("        try_files /{}.html =404;\n", site.name));
+    out.push_str("        default_type text/html;\n    }\n");
+    out.push_str("    location / {\n        return 503;\n    }\n}\n");
+    Ok(out)
+}
+
+fn orig_vhost_path(h: &HostingCfg, name: &str) -> PathBuf {
+    Path::new(&h.vhost_dir).join(format!("{name}.conf.rspanel-orig"))
+}
+
+/// Replace every `server_name` line with the given hostnames, keeping the
+/// surrounding (imported) configuration intact.
+pub fn rewrite_server_names(content: &str, name: &str, aliases: &[String]) -> Res<String> {
+    let mut names = vec![name.to_string()];
+    for a in aliases {
+        if valid_domain(a) && !names.contains(a) {
+            names.push(a.clone());
+        }
+    }
+    let joined = names.join(" ");
+    let mut found = false;
+    let out: Vec<String> = content
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("server_name ") {
+                found = true;
+                let indent = &line[..line.len() - trimmed.len()];
+                format!("{indent}server_name {joined};")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        return Err(AppError::bad("no server_name directive found in the site's Nginx configuration"));
+    }
+    let mut out = out.join("\n");
+    out.push('\n');
+    Ok(out)
+}
+
+fn validate_state_site(site: &Site) -> Res<()> {
     if !valid_domain(&site.name) {
         return Err(AppError::bad("invalid site name"));
     }
+    if !valid_state(&site.state) {
+        return Err(AppError::bad("invalid site state"));
+    }
+    if site.maintenance_message.len() > 500 {
+        return Err(AppError::bad("maintenance message is limited to 500 characters"));
+    }
+    if site.aliases.len() > 50 {
+        return Err(AppError::bad("too many aliases"));
+    }
+    for a in &site.aliases {
+        if !valid_domain(a) {
+            return Err(AppError::bad(format!("invalid alias: {a}")));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_site_input(site: &Site) -> Res<()> {
+    validate_state_site(site)?;
     if site.root.is_empty() || !site.root.starts_with('/') {
         return Err(AppError::bad("root must be an absolute path"));
     }
@@ -403,7 +587,11 @@ pub fn validate_site_input(site: &Site) -> Res<()> {
 /// so a rejected file is rolled back immediately and never becomes live.
 pub async fn write_vhost(state: &State, site: &Site) -> Res<()> {
     let h = hosting(state)?;
-    validate_site_input(site)?;
+    if site.state == "suspended" || site.state == "maintenance" {
+        validate_state_site(site)?;
+    } else {
+        validate_site_input(site)?;
+    }
     let content = render_vhost(state, site)?;
     let path = vhost_path(h, &site.name);
     if let Some(parent) = path.parent() {
@@ -505,6 +693,8 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
     }
     site.created_at = crate::model::db::now();
     site.managed = true;
+    site.state = "active".into();
+    site.maintenance_message.clear();
     if site.ssl {
         ensure_cert_placeholder(state, &site).await?;
     }
@@ -540,6 +730,8 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
     validate_site_input(&updated)?;
     updated.managed = existing.managed;
     updated.created_at = existing.created_at.clone();
+    updated.state = existing.state.clone();
+    updated.maintenance_message = existing.maintenance_message.clone();
     if updated.ssl {
         ensure_cert_placeholder(state, &updated).await?;
     }
@@ -550,21 +742,33 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
     Ok(updated)
 }
 
-pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<()> {
+pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<Value> {
     let name = norm_domain(name);
     let h = hosting(state)?;
     let mut sites = read_meta(state)?;
     let Some(pos) = sites.iter().position(|s| s.name == name) else {
         return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
     };
-    if !sites[pos].managed {
-        return Err(AppError::bad(
-            "this site was imported from an existing Nginx configuration and cannot be deleted here; remove its vhost file manually if that is really intended",
-        ));
-    }
     let site = sites.remove(pos);
+    // Keep a copy of the vhost (and the pre-suspension original, if any) so an
+    // accidental removal can be undone from the data directory.
+    let backups = state.cfg.data_path("vhost-backups");
+    std::fs::create_dir_all(&backups).ok();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let vpath = vhost_path(h, &name);
+    if vpath.exists() {
+        let _ = std::fs::copy(&vpath, backups.join(format!("{name}-{stamp}.conf")));
+    }
+    let orig = orig_vhost_path(h, &name);
+    if orig.exists() {
+        let _ = std::fs::copy(&orig, backups.join(format!("{name}-{stamp}.conf.orig")));
+        let _ = std::fs::remove_file(&orig);
+    }
+    let _ = tokio::fs::remove_file(state_dir(state).join(format!("{name}.html"))).await;
     remove_vhost(state, &name).await?;
-    // Only managed sites own their certificate directory.
+    // Only delete certificate files for sites whose certificate directory is
+    // owned by this panel entry; imported sites often share/renew their certs
+    // externally, so those are left in place.
     if site.managed {
         let dir = cert_dir(h, &name);
         if tokio::fs::metadata(&dir).await.is_ok() {
@@ -572,16 +776,165 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<(
         }
     }
     write_meta(state, &sites)?;
+    let mut files_deleted = false;
     if delete_files {
         let root = Path::new(&site.root);
         let base = Path::new(&h.sites_root).canonicalize().ok();
         if let (Ok(root_c), Some(base)) = (root.canonicalize(), base) {
             if root_c.starts_with(&base) && root_c != base {
-                let _ = tokio::fs::remove_dir_all(&root_c).await;
+                files_deleted = tokio::fs::remove_dir_all(&root_c).await.is_ok();
             }
         }
     }
+    Ok(json!({
+        "ok": true,
+        "name": name,
+        "cert_removed": site.managed,
+        "files_deleted": files_deleted,
+        "vhost_backup": backups.join(format!("{name}-{stamp}.conf")).exists(),
+    }))
+}
+
+pub fn get_site(state: &State, name: &str) -> Res<Site> {
+    find_site(state, name)?.ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "site not found"))
+}
+
+/// Write arbitrary vhost content after checking it with `nginx -t`, rolling
+/// back on failure.
+async fn write_content_checked(state: &State, path: &Path, content: &str) -> Res<()> {
+    let h = hosting(state)?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let previous = tokio::fs::read(path).await.ok();
+    tokio::fs::write(path, content).await?;
+    let test = crate::model::cmd::run(&h.nginx_bin, &["-t", "-c", &h.nginx_conf], T).await?;
+    if !test.success {
+        match previous {
+            Some(bytes) => { let _ = tokio::fs::write(path, bytes).await; }
+            None => { let _ = tokio::fs::remove_file(path).await; }
+        }
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            format!("Nginx rejected the site configuration: {}", test.error_text()),
+        ));
+    }
     Ok(())
+}
+
+/// Pause (suspend), enter maintenance mode, or reactivate a site. The vhost is
+/// switched to a 503 state page; the original configuration is kept for
+/// imported sites so reactivation restores it exactly.
+pub async fn set_state(state: &State, name: &str, new_state: &str, message: &str) -> Res<Site> {
+    let name = norm_domain(name);
+    if !valid_state(new_state) {
+        return Err(AppError::bad("invalid site state"));
+    }
+    let h = hosting(state)?;
+    let msg = message.trim();
+    if msg.len() > 500 {
+        return Err(AppError::bad("maintenance message is limited to 500 characters"));
+    }
+    let mut sites = read_meta(state)?;
+    let Some(existing) = sites.iter().find(|s| s.name == name) else {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
+    };
+    let current = existing.state.clone();
+    let mut updated = existing.clone();
+    updated.state = new_state.to_string();
+    updated.maintenance_message = if new_state == "maintenance" { msg.to_string() } else { String::new() };
+    if current == new_state && existing.maintenance_message == updated.maintenance_message {
+        return Ok(updated);
+    }
+    let vpath = vhost_path(h, &name);
+    let orig = orig_vhost_path(h, &name);
+    if new_state == "active" {
+        if updated.managed {
+            write_vhost_checked(state, &updated).await?;
+        } else if orig.exists() {
+            let content = tokio::fs::read_to_string(&orig).await?;
+            write_content_checked(state, &vpath, &content).await?;
+            let _ = tokio::fs::remove_file(&orig).await;
+        } else if !vpath.exists() {
+            return Err(AppError::new(StatusCode::NOT_FOUND, "the site's Nginx configuration is missing"));
+        }
+    } else {
+        if !updated.managed && current == "active" && vpath.exists() && !orig.exists() {
+            let content = tokio::fs::read_to_string(&vpath).await?;
+            tokio::fs::write(&orig, content).await?;
+        }
+        write_vhost_checked(state, &updated).await?;
+    }
+    if let Some(slot) = sites.iter_mut().find(|s| s.name == name) {
+        *slot = updated.clone();
+    }
+    write_meta(state, &sites)?;
+    nginx_reload(state).await?;
+    Ok(updated)
+}
+
+/// Change the hostnames a site answers on. Managed sites regenerate their
+/// vhost; imported sites get just the `server_name` lines rewritten so their
+/// custom configuration is preserved.
+pub async fn set_aliases(state: &State, name: &str, aliases: Vec<String>) -> Res<Site> {
+    let name = norm_domain(name);
+    let h = hosting(state)?;
+    let mut clean: Vec<String> = Vec::new();
+    for a in aliases {
+        let a = norm_domain(&a);
+        if a.is_empty() || a == name {
+            continue;
+        }
+        if !valid_domain(&a) {
+            return Err(AppError::bad(format!("invalid alias: {a}")));
+        }
+        if !clean.contains(&a) {
+            clean.push(a);
+        }
+    }
+    if clean.len() > 50 {
+        return Err(AppError::bad("too many aliases"));
+    }
+    let mut sites = read_meta(state)?;
+    let Some(existing) = sites.iter().find(|s| s.name == name) else {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
+    };
+    let mut updated = existing.clone();
+    updated.aliases = clean.clone();
+    // Imported sites keep their original kind/proxy/redirect data untouched by
+    // alias edits, so only the fields we change are validated here.
+    if updated.managed {
+        validate_site_input(&updated)?;
+    } else {
+        validate_state_site(&updated)?;
+    }
+    if updated.managed {
+        write_vhost_checked(state, &updated).await?;
+    } else {
+        let vpath = vhost_path(h, &name);
+        let orig = orig_vhost_path(h, &name);
+        if updated.state == "active" {
+            let content = tokio::fs::read_to_string(&vpath).await?;
+            let rewritten = rewrite_server_names(&content, &name, &clean)?;
+            write_content_checked(state, &vpath, &rewritten).await?;
+        } else {
+            // While suspended/maintenance the original lives in .rspanel-orig;
+            // update it and regenerate the state vhost with the new names.
+            if !orig.exists() {
+                return Err(AppError::bad("the original vhost for this site is missing; reactivate it first"));
+            }
+            let content = tokio::fs::read_to_string(&orig).await?;
+            let rewritten = rewrite_server_names(&content, &name, &clean)?;
+            tokio::fs::write(&orig, rewritten).await?;
+            write_vhost_checked(state, &updated).await?;
+        }
+    }
+    if let Some(slot) = sites.iter_mut().find(|s| s.name == name) {
+        *slot = updated.clone();
+    }
+    write_meta(state, &sites)?;
+    nginx_reload(state).await?;
+    Ok(updated)
 }
 
 /// Store a certificate (PEM content) for a site. Used when deploying a saved
@@ -689,6 +1042,69 @@ mod tests {
     }
 
     #[test]
+    fn state_page_escapes_message() {
+        let s = Site {
+            name: "x.example.com".into(),
+            root: "/tmp".into(),
+            kind: "static".into(),
+            proxy_target: String::new(),
+            php_version: String::new(),
+            redirect_url: String::new(),
+            ssl: false,
+            ssl_mode: "none".into(),
+            aliases: vec![],
+            extra: String::new(),
+            managed: true,
+            created_at: String::new(),
+            state: "maintenance".into(),
+            maintenance_message: "<script>alert(1)</script>".into(),
+        };
+        let html = state_page_html(&s);
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn server_names_are_rewritten() {
+        let src = "server {\n    server_name a.example.com;\n    root /x;\n}\n";
+        let out = rewrite_server_names(src, "a.example.com", &["b.example.com".into()]).unwrap();
+        assert!(out.contains("server_name a.example.com b.example.com;"));
+        assert!(out.contains("root /x;"));
+        assert!(rewrite_server_names("server { root /x; }", "a.com", &[]).is_err());
+    }
+
+    #[test]
+    fn validate_state_site_allows_imported_proxy_without_target() {
+        let mut s = Site {
+            name: "x.example.com".into(),
+            root: "/tmp".into(),
+            kind: "proxy".into(),
+            proxy_target: String::new(),
+            php_version: String::new(),
+            redirect_url: String::new(),
+            ssl: false,
+            ssl_mode: "none".into(),
+            aliases: vec![],
+            extra: String::new(),
+            managed: false,
+            created_at: String::new(),
+            state: "active".into(),
+            maintenance_message: String::new(),
+        };
+        assert!(validate_site_input(&s).is_err());
+        s.state = "suspended".into();
+        assert!(validate_state_site(&s).is_ok());
+    }
+
+    #[test]
+    fn states_validate() {
+        assert!(valid_state("active"));
+        assert!(valid_state("suspended"));
+        assert!(valid_state("maintenance"));
+        assert!(!valid_state("deleted"));
+    }
+
+    #[test]
     fn extra_config_rejects_closing_braces() {
         let s = Site {
             name: "x.example.com".into(),
@@ -703,6 +1119,8 @@ mod tests {
             extra: "}\nserver { listen 80; }".into(),
             managed: true,
             created_at: String::new(),
+            state: "active".into(),
+            maintenance_message: String::new(),
         };
         assert!(validate_site_input(&s).is_err());
     }

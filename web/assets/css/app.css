@@ -845,3 +845,13 @@ pre.logs {
 .cf-zone:hover { border-color: var(--border-strong); background: var(--surface-2, #f8f8f9); }
 .cf-zone.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .cf-zone-name { font-weight: 600; font-size: 13px; }
+
+
+/* ---------- per-site settings ---------- */
+.crumb { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.crumb a { color: var(--muted); text-decoration: none; }
+.crumb a:hover { color: var(--text); text-decoration: underline; }
+a.cell-title { color: inherit; text-decoration: none; }
+a.cell-title:hover { color: var(--accent); text-decoration: underline; }
+.danger-zone { border-color: color-mix(in srgb, var(--red) 30%, var(--border)); }
+.danger-zone .card-head h2 { color: var(--red); }
