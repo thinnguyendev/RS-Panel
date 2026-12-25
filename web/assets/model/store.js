@@ -9,6 +9,8 @@ const state = {
   hasUsers: true,
   route: '/',
   meta: { version: '', hostname: '' },
+  tz: 'Asia/Ho_Chi_Minh', // panel display time zone (set from health/auth status)
+  serverTz: 'UTC', // host clock zone, for log-derived timestamps
   health: null,
   healthTimer: null,
   cleanups: [],

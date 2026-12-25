@@ -41,6 +41,7 @@ pub async fn auth_status(
         "authenticated": authenticated,
         "version": env!("CARGO_PKG_VERSION"),
         "hostname": sysinfo::System::host_name().unwrap_or_default(),
+        "timezone": crate::model::prefs::effective_timezone(&state),
     })))
 }
 
@@ -66,6 +67,8 @@ pub async fn health(State(state): State<SharedState>, _user: AuthUser) -> Res<Js
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "hostname": sysinfo::System::host_name().unwrap_or_default(),
+        "timezone": crate::model::prefs::effective_timezone(&state),
+        "server_timezone": crate::model::prefs::server_timezone(),
         "docker": docker,
         "caddy": {
             "installed": caddy.installed,

@@ -35,6 +35,7 @@ async function boot() {
     state.authenticated = !!s.authenticated;
     state.meta.version = s.version || '';
     state.meta.hostname = s.hostname || '';
+    if (s.timezone) state.tz = s.timezone;
   } catch { state.hasUsers = true; }
   if (!state.hasUsers) return renderBootstrap();
   if (!state.authenticated) return renderAuth();
@@ -200,6 +201,8 @@ async function pollHealth() {
     state.health = await GET('/api/health');
     state.meta.version = state.health.version || state.meta.version;
     state.meta.hostname = state.health.hostname || state.meta.hostname;
+    if (state.health.timezone) state.tz = state.health.timezone;
+    if (state.health.server_timezone) state.serverTz = state.health.server_timezone;
   } catch { /* keep last known */ }
   renderHealthPills();
 }

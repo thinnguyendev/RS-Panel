@@ -111,6 +111,43 @@ registerView('/settings', {
       $('#server-box').innerHTML = settingsServerHtml(h);
     } catch { /* ignore */ }
 
+    // Time zone
+    const loadTimezone = async () => {
+      try {
+        const [prefs, tz] = await Promise.all([GET('/api/prefs'), GET('/api/timezones')]);
+        $('#tz-state').textContent = prefs.timezone;
+        $('#tz-box').innerHTML = settingsTimezoneHtml(prefs, tz.zones || []);
+        $('#tz-server-note').textContent = prefs.server_timezone && prefs.server_timezone !== prefs.timezone
+          ? `The host clock is on ${prefs.server_timezone}; the panel displays dates in ${prefs.timezone}.`
+          : '';
+        const tick = setInterval(() => {
+          const el = $('#tz-now');
+          if (!el) { clearInterval(tick); return; }
+          el.textContent = fmtTime(Date.now());
+        }, 1000);
+        registerCleanup(() => clearInterval(tick));
+        $('#tz-save').onclick = async () => {
+          const err = $('#tz-error');
+          err.hidden = true;
+          const next = $('#tz-select').value;
+          try {
+            const r = await PUT('/api/prefs', { timezone: next });
+            state.tz = r.timezone;
+            await pollHealth();
+            toast(`Time zone set to ${r.timezone}`);
+            await loadTimezone();
+            renderRoute();
+          } catch (e) {
+            err.hidden = false;
+            err.innerHTML = `${icon('alert', 16)}<span>${esc(e.message)}</span>`;
+          }
+        };
+      } catch (e) {
+        $('#tz-box').innerHTML = errorBlock(e.message);
+      }
+    };
+    await loadTimezone();
+
     // Secret entrance
     const loadEntrance = async () => {
       try {

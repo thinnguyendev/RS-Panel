@@ -153,9 +153,9 @@ function securityFail2banHtml(f) {
 
 function securitySshAttemptsHtml(a) {
   const rowsF = (a.failed || []).map((r) => `
-        <tr><td class="sub mono">${esc(r.ts)}</td><td class="mono">${esc(r.ip)}</td><td>${esc(r.user || '—')}</td></tr>`).join('');
+        <tr><td class="sub mono">${esc(fmtHostTime(r.ts))}</td><td class="mono">${esc(r.ip)}</td><td>${esc(r.user || '—')}</td></tr>`).join('');
   const rowsA = (a.accepted || []).map((r) => `
-        <tr><td class="sub mono">${esc(r.ts)}</td><td class="mono">${esc(r.ip)}</td><td>${esc(r.user || '—')}</td><td class="sub">${esc(r.method || '')}</td></tr>`).join('');
+        <tr><td class="sub mono">${esc(fmtHostTime(r.ts))}</td><td class="mono">${esc(r.ip)}</td><td>${esc(r.user || '—')}</td><td class="sub">${esc(r.method || '')}</td></tr>`).join('');
   return `
       <div class="sec-cols">
         <div class="sec-col">
@@ -175,7 +175,7 @@ function securitySshAttemptsHtml(a) {
 
 function securityFirewallEventsHtml(e) {
   const rows = (e.events || []).map((r) => `
-        <tr><td class="sub mono">${esc(r.ts)}</td><td>${badge(r.kind, r.kind === 'allow' ? 'green' : 'red')}</td><td class="mono">${esc(r.src || '—')}</td><td class="mono">${esc(r.dst || '—')}</td><td class="mono">${esc(r.proto || '')}${r.dport ? ':' + esc(r.dport) : ''}</td></tr>`).join('');
+        <tr><td class="sub mono">${esc(fmtHostTime(r.ts))}</td><td>${badge(r.kind, r.kind === 'allow' ? 'green' : 'red')}</td><td class="mono">${esc(r.src || '—')}</td><td class="mono">${esc(r.dst || '—')}</td><td class="mono">${esc(r.proto || '')}${r.dport ? ':' + esc(r.dport) : ''}</td></tr>`).join('');
   return `<div class="table-wrap"><table class="data">
         <thead><tr><th>Time</th><th>Event</th><th>Source</th><th>Destination</th><th>Protocol / port</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="5" class="sub">No firewall events in the log.</td></tr>'}</tbody></table></div>

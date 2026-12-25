@@ -248,6 +248,8 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/alerts/test", post(view::plugins_api::alerts_test))
         .route("/alerts/{key}/resolve", post(view::plugins_api::alerts_resolve))
         // entrance management from the web UI
+        .route("/prefs", get(view::plugins_api::prefs_get).put(view::plugins_api::prefs_set))
+        .route("/timezones", get(view::plugins_api::timezones))
         .route("/entrance", get(view::plugins_api::entrance_info))
         .route("/entrance/rotate", post(view::plugins_api::entrance_rotate))
         // panel backups (snapshot of the panel DB + metadata)

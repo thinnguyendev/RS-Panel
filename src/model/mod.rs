@@ -22,6 +22,7 @@ pub mod hosting;
 pub mod mail;
 pub mod monitor;
 pub mod plugins;
+pub mod prefs;
 pub mod realtime;
 pub mod security;
 pub mod services;

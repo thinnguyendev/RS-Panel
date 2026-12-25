@@ -37,6 +37,8 @@ The frontend ships as static assets with **no build step**.
 ### Screenshots
 
 Light and dark themes, switchable from the top bar or *Settings → Appearance*.
+
+The panel displays every date in one time zone (**Settings → Time zone**, default `Asia/Ho_Chi_Minh`). The choice is stored in the panel database and applied to backups, audit activity, alerts, certificates, file times and charts, so operators in different countries see the same clock; host logs keep the host's own time zone. A running live clock in the card shows what the current setting looks like.
 Screenshots use placeholder `example.com` sites and a demo hostname:
 
 ![Dashboard — light](docs/screenshot-dashboard.png)
@@ -234,7 +236,8 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 `auth/status`, `auth/login`, `auth/bootstrap`, `auth/logout`).
 
 - Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`
-- Health: `GET /api/health` (Docker, Nginx/Caddy, hosting, entrance, version)
+- Health: `GET /api/health` (Docker, Nginx/Caddy, hosting, entrance, version, timezone, server_timezone)
+- Preferences: `GET /api/prefs`, `PUT /api/prefs` (time zone), `GET /api/timezones` (IANA list)
 - Hosting: `GET|POST /api/sites`, `GET|PUT|DELETE /api/sites/{name}`, `POST /api/sites/sync`, `GET /api/sites/logs/{name}`, `GET /api/sites/{name}/vhost`, `PUT /api/sites/{name}/state`, `PUT /api/sites/{name}/aliases`
 - SSL: `GET /api/ssl`, `POST /api/sites/{name}/ssl/issue`, `POST /api/sites/{name}/ssl/cert`, `POST /api/ssl/renew`
 - Services: `GET /api/services`, `GET /api/services/{name}/status`, `POST /api/services/{name}/action/{start|stop|restart|enable|disable}`

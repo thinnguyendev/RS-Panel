@@ -30,6 +30,11 @@ function settingsPageHtml(me) {
         </div>
 
         <div class="card">
+          <div class="card-head"><h2>Time zone</h2><span class="sub" id="tz-state">Loading…</span></div>
+          <div class="card-pad" id="tz-box"></div>
+        </div>
+
+        <div class="card">
           <div class="card-head"><h2>Secret entrance</h2><span class="sub" id="ent-state">Loading…</span></div>
           <div class="card-pad" id="ent-box"></div>
         </div>
@@ -124,5 +129,26 @@ function settingsEntranceHtml(info) {
             <button class="btn primary" id="ent-rotate">${icon('refresh', 15)} ${cur ? 'Change entrance' : 'Generate entrance'}</button>
           </div>
           <div class="sub">${info.can_rotate ? 'The Nginx proxy vhost is updated and validated with the config file.' : 'panel_vhost is not configured; changing the entrance may make the panel unreachable through Nginx.'}</div>
+        </div>`;
+}
+
+
+function settingsTimezoneHtml(prefs, zones) {
+  const cur = prefs.timezone;
+  const zoneOpts = (zones || []).map((z) => `<option value="${esc(z)}" ${z === cur ? 'selected' : ''}>${esc(z)}</option>`).join('');
+  return `
+        <div class="form-error" id="tz-error" hidden></div>
+        <div class="form-stack">
+          <div class="kv" style="border:0;padding:0"><span>Panel time zone</span><b class="mono">${esc(cur)}</b></div>
+          <div class="kv" style="border:0;padding:0"><span>Current time</span><b class="mono" id="tz-now">${esc(fmtTime(Date.now()))}</b></div>
+          <div class="field">
+            <label for="tz-select">Show all times in</label>
+            <select class="input" id="tz-select">${zoneOpts}</select>
+            <span class="hint">Used for every date in the panel: backups, audit activity, alerts, certificates and logs. The web server and system logs stay on the host's own time zone.</span>
+          </div>
+          <div class="toolbar">
+            <button class="btn primary" id="tz-save">${icon('check', 15)} Save time zone</button>
+          </div>
+          <div class="sub" id="tz-server-note"></div>
         </div>`;
 }

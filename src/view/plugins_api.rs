@@ -1050,3 +1050,37 @@ pub async fn cloudflare_site_ensure(
         .audit(&user.username, "cloudflare_site_ensure", &req.domain)?;
     Ok(Json(r))
 }
+
+// ---------------- preferences (time zone) ----------------
+
+pub async fn prefs_get(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::prefs::prefs_json(&state)))
+}
+
+#[derive(Deserialize)]
+pub struct PrefsReq {
+    pub timezone: String,
+}
+
+pub async fn prefs_set(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<PrefsReq>,
+) -> Res<Json<Value>> {
+    let tz = crate::model::prefs::set_timezone(&state, &req.timezone)?;
+    state.db.audit(&user.username, "prefs_timezone", &tz)?;
+    Ok(Json(json!({ "ok": true, "timezone": tz })))
+}
+
+/// The list of selectable time zones (IANA names from the tz database).
+pub async fn timezones(
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(json!({
+        "zones": crate::model::prefs::zones(),
+        "default": crate::model::prefs::DEFAULT_TZ,
+    })))
+}

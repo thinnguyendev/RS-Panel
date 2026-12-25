@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(short_version("Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2"), "29.1.3");
         assert_eq!(short_version("Fail2Ban v1.0.2"), "v1.0.2");
         assert_eq!(short_version("ufw 0.36.2"), "0.36.2");
-        assert_eq!(short_version("rspanel 0.1.0"), "0.1.0");
+        assert_eq!(short_version("rspanel 0.2.0"), "0.2.0");
         assert_eq!(short_version("pure-ftpd v1.0.49 [privsep]"), "1.0.49");
     }
 }

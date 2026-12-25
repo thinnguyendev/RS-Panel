@@ -104,7 +104,7 @@ function domainsTableHtml(list) {
                 ${d.check?.error ? `<div class="cell-sub error-text" style="margin-top:5px">${esc(d.check.error)}</div>` : ''}
                 ${d.check?.dns_ips ? `<div class="cell-sub mono" style="margin-top:3px">DNS → ${esc(d.check.dns_ips)}</div>` : ''}
               </td>
-              <td class="num sub">${d.check ? esc(d.check.ts) : '—'}</td>
+              <td class="num sub">${d.check ? esc(fmtTime(d.check.ts)) : '—'}</td>
               <td>
                 <div class="row-actions">
                   <button class="btn sm" data-check="${d.id}" title="Run DNS, HTTP and TLS checks now" aria-label="Run DNS, HTTP and TLS checks now">${icon('zap', 14)} Check</button>
@@ -122,7 +122,7 @@ function domainsTableHtml(list) {
 function domainsHistoryTableHtml(history) {
   const rows = (history || []).map((x) => `
               <tr>
-                <td class="mono">${esc(x.ts)}</td>
+                <td class="mono">${esc(fmtTime(x.ts))}</td>
                 <td>${x.http_status ?? '—'}</td>
                 <td class="num">${x.http_ms != null ? x.http_ms + ' ms' : '—'}</td>
                 <td>${x.tls_days_left != null ? x.tls_days_left + 'd' : '—'}</td>

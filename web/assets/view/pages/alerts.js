@@ -33,7 +33,7 @@ function alertsActiveHtml(alerts) {
           <span class="sub">${esc(a.detail || '')}</span>
         </div>
         <div class="alert-meta">
-          <span class="sub mono">${esc(a.ts)}</span>
+          <span class="sub mono" title="${esc(a.ts)}">${esc(fmtTime(a.ts))}</span>
           <button class="btn sm" data-al-resolve="${esc(a.key)}">Resolve</button>
         </div>
       </div>`).join('');
@@ -44,11 +44,11 @@ function alertsHistoryHtml(history) {
   if (!history.length) return emptyState('bell', 'No alerts yet', 'When a rule triggers, it appears here.');
   const rows = history.map((a) => `
       <tr>
-        <td class="sub mono">${esc(a.ts)}</td>
+        <td class="sub mono" title="${esc(a.ts)}">${esc(fmtTime(a.ts))}</td>
         <td>${badge(a.severity, a.severity === 'critical' ? 'red' : a.severity === 'warning' ? 'amber' : '')}</td>
         <td><div class="cell-title">${esc(a.title)}</div><div class="cell-sub">${esc(a.detail || '')}</div></td>
         <td>${a.resolved_at ? badge('resolved', 'green') : badge('open', 'red')}</td>
-        <td class="sub mono">${esc(a.resolved_at || '—')}</td>
+        <td class="sub mono">${a.resolved_at ? esc(fmtTime(a.resolved_at)) : '—'}</td>
       </tr>`).join('');
   return `<div class="table-wrap"><table class="data">
         <thead><tr><th>Opened</th><th>Severity</th><th>Alert</th><th>State</th><th>Resolved</th></tr></thead>

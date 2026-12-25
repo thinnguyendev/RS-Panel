@@ -64,6 +64,7 @@ const AUDIT_ACTION_LABELS = {
   alert_resolve: 'Resolved alert',
   alerts_test: 'Sent alert test',
   panel_restore: 'Restored panel backup',
+  prefs_timezone: 'Changed time zone',
   cloudflare_token: 'Updated Cloudflare token',
   cloudflare_record_create: 'Created Cloudflare record',
   cloudflare_record_update: 'Updated Cloudflare record',
@@ -129,7 +130,7 @@ function auditTableHtml(list) {
           <tbody>
           ${list.map((e) => `
             <tr>
-              <td class="sub" style="white-space:nowrap" title="${esc(e.ts)}">${esc(e.ts.slice(5, 16))}</td>
+              <td class="sub" style="white-space:nowrap" title="${esc(fmtTime(e.ts))}">${esc(fmtDbShort(e.ts))}</td>
               <td>${esc(e.user)}</td>
               <td title="${esc(e.action)}">${badge(esc(AUDIT_ACTION_LABELS[e.action] || e.action), auditToneFor(e.action))}</td>
               <td class="sub" style="overflow-wrap:anywhere">${esc(e.detail || '—')}</td>
