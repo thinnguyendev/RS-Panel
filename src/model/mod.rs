@@ -6,6 +6,7 @@ pub mod alerts;
 pub mod auth;
 pub mod backup;
 pub mod caddy;
+pub mod cloudflare;
 pub mod cmd;
 pub mod config;
 pub mod cron;

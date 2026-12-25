@@ -218,6 +218,24 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/dns/propagate", get(view::plugins_api::dns_propagate))
         .route("/dns/hosts", get(view::plugins_api::dns_hosts).post(view::plugins_api::dns_hosts_add))
         .route("/dns/sites", get(view::plugins_api::dns_sites))
+        // cloudflare dns management
+        .route(
+            "/cloudflare",
+            get(view::plugins_api::cloudflare_status).delete(view::plugins_api::cloudflare_token_delete),
+        )
+        .route("/cloudflare/token", post(view::plugins_api::cloudflare_token_set))
+        .route("/cloudflare/zones", get(view::plugins_api::cloudflare_zones))
+        .route(
+            "/cloudflare/records",
+            get(view::plugins_api::cloudflare_records).post(view::plugins_api::cloudflare_record_create),
+        )
+        .route(
+            "/cloudflare/records/{zone}/{record}",
+            axum::routing::put(view::plugins_api::cloudflare_record_update)
+                .delete(view::plugins_api::cloudflare_record_delete),
+        )
+        .route("/cloudflare/sites", get(view::plugins_api::cloudflare_sites))
+        .route("/cloudflare/site/ensure", post(view::plugins_api::cloudflare_site_ensure))
         // alerting
         .route("/alerts", get(view::plugins_api::alerts_state).put(view::plugins_api::alerts_save))
         .route("/alerts/history", get(view::plugins_api::alerts_history))

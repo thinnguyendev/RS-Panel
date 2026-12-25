@@ -841,3 +841,212 @@ pub async fn backups_restore(
     }
     Ok(Json(r))
 }
+
+// ---------------- cloudflare DNS ----------------
+
+#[derive(Serialize)]
+struct CfStatus {
+    configured: bool,
+    token_hint: String,
+    verified: bool,
+    status: String,
+    expires_on: Option<String>,
+    zone_count: usize,
+    error: Option<String>,
+}
+
+pub async fn cloudflare_status(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    let token = crate::model::cloudflare::load_token(&state);
+    let Some(token) = token else {
+        return Ok(Json(json!({
+            "configured": false,
+            "token_hint": "",
+        })));
+    };
+    let hint = format!("…{}", token.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>());
+    match crate::model::cloudflare::verify(&state).await {
+        Ok(v) => Ok(Json(json!({
+            "configured": true,
+            "token_hint": hint,
+            "verified": true,
+            "status": v["status"].as_str().unwrap_or("active"),
+            "expires_on": v["expires_on"],
+            "zone_count": v["zone_count"],
+            "error": Value::Null,
+        }))),
+        Err(e) => Ok(Json(json!({
+            "configured": true,
+            "token_hint": hint,
+            "verified": false,
+            "status": "error",
+            "expires_on": Value::Null,
+            "zone_count": 0,
+            "error": e.msg,
+        }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CloudflareTokenReq {
+    pub token: String,
+}
+
+/// Save a Cloudflare API token after verifying it against the API.
+pub async fn cloudflare_token_set(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<CloudflareTokenReq>,
+) -> Res<Json<Value>> {
+    let token = req.token.trim().to_string();
+    crate::model::cloudflare::save_token(&state, &token)?;
+    // Verify right away; if the token is wrong, remove it again.
+    match crate::model::cloudflare::verify(&state).await {
+        Ok(v) => {
+            state.db.audit(&user.username, "cloudflare_token", "set")?;
+            Ok(Json(json!({
+                "ok": true,
+                "token_hint": format!("…{}", token.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>()),
+                "zones": v["zones"],
+                "zone_count": v["zone_count"],
+            })))
+        }
+        Err(e) => {
+            let _ = crate::model::cloudflare::clear_token(&state);
+            Err(AppError::bad(format!("token verification failed: {}", e.msg)))
+        }
+    }
+}
+
+pub async fn cloudflare_token_delete(
+    State(state): State<SharedState>,
+    user: AuthUser,
+) -> Res<Json<Value>> {
+    crate::model::cloudflare::clear_token(&state)?;
+    state.db.audit(&user.username, "cloudflare_token", "clear")?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn cloudflare_zones(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(json!({ "zones": crate::model::cloudflare::zones(&state).await? })))
+}
+
+#[derive(Deserialize)]
+pub struct CloudflareRecordsQuery {
+    pub zone: String,
+    #[serde(default)]
+    pub r#type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+pub async fn cloudflare_records(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+    Query(q): Query<CloudflareRecordsQuery>,
+) -> Res<Json<Value>> {
+    Ok(Json(
+        crate::model::cloudflare::records(&state, &q.zone, q.r#type.as_deref(), q.name.as_deref()).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CloudflareRecordReq {
+    pub zone_id: String,
+    pub zone_name: String,
+    pub r#type: String,
+    pub name: String,
+    pub content: String,
+    #[serde(default)]
+    pub ttl: Option<u32>,
+    #[serde(default)]
+    pub proxied: Option<bool>,
+    #[serde(default)]
+    pub priority: Option<u32>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+fn cf_record_req(req: CloudflareRecordReq) -> crate::model::cloudflare::RecordReq {
+    crate::model::cloudflare::RecordReq {
+        zone_id: req.zone_id,
+        zone_name: req.zone_name,
+        r#type: req.r#type,
+        name: req.name,
+        content: req.content,
+        ttl: req.ttl,
+        proxied: req.proxied,
+        priority: req.priority,
+        comment: req.comment,
+    }
+}
+
+pub async fn cloudflare_record_create(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<CloudflareRecordReq>,
+) -> Res<Json<Value>> {
+    let name = req.name.clone();
+    let kind = req.r#type.clone();
+    let created = crate::model::cloudflare::create_record(&state, cf_record_req(req)).await?;
+    state
+        .db
+        .audit(&user.username, "cloudflare_record_create", &format!("{kind} {name}"))?;
+    Ok(Json(json!({ "ok": true, "record": created })))
+}
+
+pub async fn cloudflare_record_update(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path((_zone, record_id)): Path<(String, String)>,
+    Json(req): Json<CloudflareRecordReq>,
+) -> Res<Json<Value>> {
+    let name = req.name.clone();
+    let updated = crate::model::cloudflare::update_record(&state, &record_id, cf_record_req(req)).await?;
+    state
+        .db
+        .audit(&user.username, "cloudflare_record_update", &format!("{record_id} {name}"))?;
+    Ok(Json(json!({ "ok": true, "record": updated })))
+}
+
+pub async fn cloudflare_record_delete(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path((zone, record)): Path<(String, String)>,
+) -> Res<Json<Value>> {
+    crate::model::cloudflare::delete_record(&state, &zone, &record).await?;
+    state
+        .db
+        .audit(&user.username, "cloudflare_record_delete", &format!("{zone}/{record}"))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn cloudflare_sites(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::cloudflare::sites(&state).await?))
+}
+
+#[derive(Deserialize)]
+pub struct CloudflareEnsureReq {
+    pub domain: String,
+}
+
+/// Create/update the A record for a site to this server's public IP.
+pub async fn cloudflare_site_ensure(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<CloudflareEnsureReq>,
+) -> Res<Json<Value>> {
+    let r = crate::model::cloudflare::ensure_site_record(&state, &req.domain).await?;
+    state
+        .db
+        .audit(&user.username, "cloudflare_site_ensure", &req.domain)?;
+    Ok(Json(r))
+}

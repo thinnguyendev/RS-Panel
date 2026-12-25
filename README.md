@@ -21,7 +21,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
 | **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
 | **Mail** | Local MTA (sendmail/postfix) status, start/stop/reload, queue view and flush, local aliases and hostnames (edited through a privileged helper because `/etc` is read-only for the panel service), mail log tail and a test-send form. |
-| **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. |
+| **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. **Cloudflare** tab: save an API token (verified before saving, stored 0600 outside SQLite/backups, only a 4-char hint is shown), list zones, create/edit/delete DNS records (A/AAAA/CNAME/TXT/MX/NS/CAA/SRV/PTR, proxied toggle, priority, TTL, comments) and point managed sites at this server's public IP. |
 | **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and optional webhook/email notification with a test button. Open alerts surface on the dashboard. |
 | **Accounts & backups** | Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
 | **Files & terminal** | Sandboxed file manager with an editable path bar, breadcrumbs, upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
@@ -246,6 +246,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Accounts & backups: `GET|POST /api/users`, `PUT|DELETE /api/users/{name}`, `POST /api/users/{name}/password`, `GET|POST /api/backups`, `GET|DELETE /api/backups/{name}` (plus `POST /api/backups/{name}/restore`), `GET /api/entrance`, `POST /api/entrance/rotate`, `POST /api/files/archive`, `POST /api/files/extract`
 - Software: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
 - Security: `GET /api/security/{overview,ports,connections,ssh,fail2ban,ssh-attempts,firewall-events,access,accounts}`
+- Cloudflare: `GET|DELETE /api/cloudflare`, `POST /api/cloudflare/token`, `GET /api/cloudflare/zones`, `GET|POST /api/cloudflare/records`, `PUT|DELETE /api/cloudflare/records/{zone}/{record}`, `GET /api/cloudflare/sites`, `POST /api/cloudflare/site/ensure`
 
 ## Security notes
 
@@ -275,7 +276,8 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 
 - Panel accounts share full root-level access; there are no roles or per-site permissions (no reseller / multi-tenant accounts).
 - The Mail page manages an MTA that is already installed (sendmail on the default stack, or postfix); it does not install a mail server. Outbound port 25 must be open at the provider for external delivery.
-- DNS lookups use the system `dig`; the panel does not run an authoritative DNS server.
+- DNS lookups use the system `dig`; the panel does not run an authoritative DNS server. Cloudflare management needs a token with **Zone → Zone → Read** and **Zone → DNS → Edit**; records are limited to the allow-listed types and names inside a zone the token can read. `RSPANEL_CLOUDFLARE_API` overrides the API base URL for tests only.
+- The Cloudflare token is written to `<data_dir>/cloudflare.token` mode 0600. It is not part of panel backups (the backup only packages the SQLite snapshot, `sites.json` and optionally the config).
 - Existing ("Imported") Nginx vhosts are read-only by design; edit their files
   manually or recreate them as managed sites.
 - Cron management targets the root crontab only.
