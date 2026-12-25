@@ -49,7 +49,7 @@ function dashboardStyles() {
 
 /* Attention strip: the screen's "is anything wrong" answer in one line.
    Only real problems are flagged; a calm server shows a single "All clear". */
-function dashboardAttentionHtml({ info, services = [], sites = [], certs = [], security = null }) {
+function dashboardAttentionHtml({ info, services = [], sites = [], certs = [], security = null, alertCount = 0 }) {
   const flags = [];
   const down = services.filter((s) => !s.active);
   if (services.length && down.length) {
@@ -70,6 +70,9 @@ function dashboardAttentionHtml({ info, services = [], sites = [], certs = [], s
     const d = info.disks.filter((x) => x.percent > 85);
     flags.push(`<span class="attn-item">disk <b>${Math.round(Math.max(...d.map((x) => x.percent)))}%</b> on <span class="mono">${esc(d[0].mount)}</span></span>`);
   }
+  if (alertCount > 0) {
+    flags.push(`<span class="attn-item"><b>${alertCount}</b> open alert${alertCount === 1 ? '' : 's'}</span>`);
+  }
   if (security && security.checks) {
     const bad = security.checks.filter((c) => !c.ok);
     if (bad.length) {
@@ -85,7 +88,7 @@ function dashboardAttentionHtml({ info, services = [], sites = [], certs = [], s
     if (security) parts.push(`<span class="attn-item">security ${security.score}/${security.score_max}</span>`);
     return `<div class="attention"><span class="attn-flag ok">${icon('check', 15)}All clear</span>${parts.map((p) => `<span class="attn-item">·</span>${p}`).join('')}</div>`;
   }
-  return `<div class="attention"><span class="attn-flag bad">${icon('alert', 15)}Needs attention</span>${flags.join('<span class="attn-item">·</span>')}<a href="#/security" style="margin-left:auto">Review</a></div>`;
+  return `<div class="attention"><span class="attn-flag bad">${icon('alert', 15)}Needs attention</span>${flags.join('<span class="attn-item">·</span>')}<a href="#/${alertCount > 0 ? 'alerts' : 'security'}" style="margin-left:auto">${alertCount > 0 ? 'View alerts' : 'Review'}</a></div>`;
 }
 
 function dashboardStatsHtml(info, panel = {}, metaVersion = '') {

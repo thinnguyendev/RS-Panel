@@ -50,6 +50,26 @@ registerView('/accounts', {
         return;
       }
       $('#pb-list').innerHTML = panelBackupsTableHtml(backups);
+      $$('#pb-list [data-pb-restore]').forEach((b) => {
+        b.onclick = async () => {
+          const name = b.dataset.pbRestore;
+          if (!(await confirmDialog({
+            title: 'Restore panel database',
+            message: `Replace the live panel database with the snapshot in ${name}?\n\nA safety copy of the current database is kept first. The panel restarts and you must sign in again.`,
+            confirmLabel: 'Restore database', danger: true,
+          }))) return;
+          b.disabled = true;
+          try {
+            const r = await POST(`/api/backups/${encodeURIComponent(name)}/restore`, {});
+            toast(`Database restored from ${r.restored}. Restarting the panel…`, 'ok', 8000);
+            if (r.restart_required) {
+              setTimeout(() => {
+                toast('Reconnecting…', 'info');
+              }, 300);
+            }
+          } catch (e) { toast(e.message, 'error', 9000); b.disabled = false; }
+        };
+      });
       $$('#pb-list [data-pb-del]').forEach((b) => {
         b.onclick = async () => {
           const name = b.dataset.pbDel;

@@ -50,6 +50,10 @@ async fn main() -> anyhow::Result<()> {
         let s = state.clone();
         tokio::spawn(async move { model::monitor::run(s).await });
     }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::alerts::run(s).await });
+    }
 
     let app = router(state.clone());
 
@@ -198,6 +202,28 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/security/firewall-events", get(view::plugins_api::security_firewall_events))
         .route("/security/access", get(view::plugins_api::security_access))
         .route("/security/accounts", get(view::plugins_api::security_accounts))
+        // mail (MTA status, queue, aliases, hostnames)
+        .route("/mail", get(view::plugins_api::mail_status))
+        .route("/mail/queue", get(view::plugins_api::mail_queue))
+        .route("/mail/aliases", get(view::plugins_api::mail_aliases).put(view::plugins_api::mail_alias_put))
+        .route("/mail/aliases/{name}", axum::routing::delete(view::plugins_api::mail_alias_delete))
+        .route("/mail/hostnames", get(view::plugins_api::mail_hostnames).post(view::plugins_api::mail_hostname_add))
+        .route("/mail/hostnames/{hostname}", axum::routing::delete(view::plugins_api::mail_hostname_delete))
+        .route("/mail/flush", post(view::plugins_api::mail_flush))
+        .route("/mail/toggle", post(view::plugins_api::mail_toggle))
+        .route("/mail/reload", post(view::plugins_api::mail_reload))
+        .route("/mail/test", post(view::plugins_api::mail_test))
+        // dns tools
+        .route("/dns/lookup", get(view::plugins_api::dns_lookup))
+        .route("/dns/propagate", get(view::plugins_api::dns_propagate))
+        .route("/dns/hosts", get(view::plugins_api::dns_hosts).post(view::plugins_api::dns_hosts_add))
+        .route("/dns/sites", get(view::plugins_api::dns_sites))
+        // alerting
+        .route("/alerts", get(view::plugins_api::alerts_state).put(view::plugins_api::alerts_save))
+        .route("/alerts/history", get(view::plugins_api::alerts_history))
+        .route("/alerts/run", post(view::plugins_api::alerts_run))
+        .route("/alerts/test", post(view::plugins_api::alerts_test))
+        .route("/alerts/{key}/resolve", post(view::plugins_api::alerts_resolve))
         // entrance management from the web UI
         .route("/entrance", get(view::plugins_api::entrance_info))
         .route("/entrance/rotate", post(view::plugins_api::entrance_rotate))
@@ -210,6 +236,7 @@ fn router(state: crate::model::config::State) -> Router {
             "/backups/{name}",
             get(view::plugins_api::backups_download).delete(view::plugins_api::backups_delete),
         )
+        .route("/backups/{name}/restore", post(view::plugins_api::backups_restore))
         // accounts
         .route(
             "/users",

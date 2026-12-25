@@ -120,6 +120,17 @@ impl Db {
                 action TEXT NOT NULL,
                 detail TEXT
             );
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                key TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT,
+                resolved_at TEXT,
+                notified INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_alerts_key ON alerts(key, resolved_at);
             "#,
         )?;
         Ok(())
@@ -498,6 +509,96 @@ impl Db {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    // ---- alerts ----
+    /// Insert a new alert unless an unresolved one with the same key exists.
+    /// Returns true when a new row was created (so notifications can be sent).
+    pub fn open_alert(&self, key: &str, severity: &str, title: &str, detail: &str) -> Res<bool> {
+        let c = self.conn.lock().unwrap();
+        let existing: Option<i64> = c
+            .query_row(
+                "SELECT id FROM alerts WHERE key=? AND resolved_at IS NULL LIMIT 1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(false);
+        }
+        c.execute(
+            "INSERT INTO alerts(ts, key, severity, title, detail) VALUES (?,?,?,?,?)",
+            params![now(), key, severity, title, detail],
+        )?;
+        Ok(true)
+    }
+
+    /// Mark unresolved alerts with this key as resolved. Returns how many.
+    pub fn resolve_alert(&self, key: &str) -> Res<i64> {
+        let c = self.conn.lock().unwrap();
+        let n = c.execute(
+            "UPDATE alerts SET resolved_at=? WHERE key=? AND resolved_at IS NULL",
+            params![now(), key],
+        )?;
+        Ok(n as i64)
+    }
+
+    pub fn alerts_active(&self, limit: i64) -> Res<Vec<serde_json::Value>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, ts, key, severity, title, detail, notified FROM alerts WHERE resolved_at IS NULL ORDER BY id DESC LIMIT ?",
+        )?;
+        let rows = st
+            .query_map(params![limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "ts": r.get::<_, String>(1)?,
+                    "key": r.get::<_, String>(2)?,
+                    "severity": r.get::<_, String>(3)?,
+                    "title": r.get::<_, String>(4)?,
+                    "detail": r.get::<_, Option<String>>(5)?,
+                    "notified": r.get::<_, i64>(6)? != 0,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn alerts_history(&self, limit: i64) -> Res<Vec<serde_json::Value>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, ts, key, severity, title, detail, resolved_at, notified FROM alerts ORDER BY id DESC LIMIT ?",
+        )?;
+        let rows = st
+            .query_map(params![limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "ts": r.get::<_, String>(1)?,
+                    "key": r.get::<_, String>(2)?,
+                    "severity": r.get::<_, String>(3)?,
+                    "title": r.get::<_, String>(4)?,
+                    "detail": r.get::<_, Option<String>>(5)?,
+                    "resolved_at": r.get::<_, Option<String>>(6)?,
+                    "notified": r.get::<_, i64>(7)? != 0,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_alert_notified(&self, id: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("UPDATE alerts SET notified=1 WHERE id=?", params![id])?;
+        Ok(())
+    }
+
+    pub fn prune_alerts(&self, keep: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "DELETE FROM alerts WHERE resolved_at IS NOT NULL AND id NOT IN (SELECT id FROM alerts ORDER BY id DESC LIMIT ?)",
+            params![keep],
+        )?;
+        Ok(())
     }
 
     pub fn audit(&self, user: &str, action: &str, detail: &str) -> Res<()> {

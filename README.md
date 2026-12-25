@@ -20,7 +20,10 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Firewall** | UFW status, add/delete rules (port or range, protocol, action, source IP/CIDR, comment), enable/disable — with a guard that always allows SSH before enabling. Deleting a rule removes its IPv6 twin too. |
 | **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
 | **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
-| **Accounts & backups** | Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives. |
+| **Mail** | Local MTA (sendmail/postfix) status, start/stop/reload, queue view and flush, local aliases and hostnames (edited through a privileged helper because `/etc` is read-only for the panel service), mail log tail and a test-send form. |
+| **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. |
+| **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and optional webhook/email notification with a test button. Open alerts surface on the dashboard. |
+| **Accounts & backups** | Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
 | **Files & terminal** | Sandboxed file manager with an editable path bar, breadcrumbs, upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
 | **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
 | **Software (plugins)** | Installed stack components (Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, OpenSSH, Fail2Ban, UFW, RSPanel): versions, service state, start/stop/restart/reload, boot enable/disable, config test (`nginx -t`, `php-fpm -t`, `sshd -t`, `fail2ban-client -t`) and a syntax-highlighted config editor that validates and rolls back on failure. |
@@ -237,7 +240,10 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
 - Docker / apps / files / monitoring / domains (Caddy): see `src/main.rs`
 - WebSockets: `ws://host<entrance>/ws/metrics`, `ws://host<entrance>/ws/terminal`
-- Accounts & backups: `GET|POST /api/users`, `PUT|DELETE /api/users/{name}`, `POST /api/users/{name}/password`, `GET|POST /api/backups`, `GET|DELETE /api/backups/{name}`, `GET /api/entrance`, `POST /api/entrance/rotate`, `POST /api/files/archive`, `POST /api/files/extract`
+- Mail: `GET /api/mail`, `GET /api/mail/queue`, `GET|PUT /api/mail/aliases`, `DELETE /api/mail/aliases/{name}`, `GET|POST /api/mail/hostnames`, `DELETE /api/mail/hostnames/{name}`, `POST /api/mail/{flush,toggle,reload,test}`
+- DNS: `GET /api/dns/lookup?name=&type=&server=`, `GET /api/dns/propagate`, `GET|POST /api/dns/hosts`, `GET /api/dns/sites`
+- Alerts: `GET|PUT /api/alerts`, `GET /api/alerts/history`, `POST /api/alerts/{run,test}`, `POST /api/alerts/{key}/resolve`
+- Accounts & backups: `GET|POST /api/users`, `PUT|DELETE /api/users/{name}`, `POST /api/users/{name}/password`, `GET|POST /api/backups`, `GET|DELETE /api/backups/{name}` (plus `POST /api/backups/{name}/restore`), `GET /api/entrance`, `POST /api/entrance/rotate`, `POST /api/files/archive`, `POST /api/files/extract`
 - Software: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
 - Security: `GET /api/security/{overview,ports,connections,ssh,fail2ban,ssh-attempts,firewall-events,access,accounts}`
 
@@ -268,10 +274,11 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 ## Limitations
 
 - Panel accounts share full root-level access; there are no roles or per-site permissions (no reseller / multi-tenant accounts).
+- The Mail page manages an MTA that is already installed (sendmail on the default stack, or postfix); it does not install a mail server. Outbound port 25 must be open at the provider for external delivery.
+- DNS lookups use the system `dig`; the panel does not run an authoritative DNS server.
 - Existing ("Imported") Nginx vhosts are read-only by design; edit their files
   manually or recreate them as managed sites.
 - Cron management targets the root crontab only.
-- No mail server management, DNS server management or alerting yet.
 - Metrics history is ~72h at 5s resolution (configurable via `monitor_retention`).
 - Caddy integration is optional; on Nginx hosts it simply shows as not installed.
 

@@ -508,3 +508,336 @@ pub async fn entrance_rotate(
         "restart_scheduled": under_systemd,
     })))
 }
+
+// ---------------- alerts ----------------
+
+pub async fn alerts_state(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    let cfg = crate::model::alerts::load_settings(&state);
+    Ok(Json(json!({
+        "settings": cfg,
+        "active": state.db.alerts_active(200)?,
+        "defaults": crate::model::alerts::AlertSettings::default(),
+    })))
+}
+
+pub async fn alerts_save(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<crate::model::alerts::AlertSettings>,
+) -> Res<Json<Value>> {
+    let saved = crate::model::alerts::save_settings(&state, &req)?;
+    state.db.audit(&user.username, "alerts_settings", "")?;
+    Ok(Json(json!({ "ok": true, "settings": saved })))
+}
+
+pub async fn alerts_history(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(json!({
+        "alerts": state.db.alerts_history(200)?,
+        "active": state.db.alerts_active(200)?,
+    })))
+}
+
+/// Run one evaluation pass right now (the "Check now" button).
+pub async fn alerts_run(
+    State(state): State<SharedState>,
+    user: AuthUser,
+) -> Res<Json<Value>> {
+    let out = crate::model::alerts::run_once(&state).await?;
+    state.db.audit(&user.username, "alerts_run", "")?;
+    Ok(Json(out))
+}
+
+pub async fn alerts_resolve(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(key): Path<String>,
+) -> Res<Json<Value>> {
+    let n = state.db.resolve_alert(&key)?;
+    state.db.audit(&user.username, "alert_resolve", &key)?;
+    Ok(Json(json!({ "ok": true, "resolved": n })))
+}
+
+#[derive(Deserialize)]
+pub struct AlertTestReq {
+    #[serde(default)]
+    pub to: String,
+}
+
+/// Send a test notification through the configured channels.
+pub async fn alerts_test(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<AlertTestReq>,
+) -> Res<Json<Value>> {
+    let cfg = crate::model::alerts::load_settings(&state);
+    let mut results = Vec::new();
+    if !cfg.webhook_url.is_empty() {
+        let body = json!({
+            "source": "rspanel",
+            "severity": "info",
+            "title": "Test notification",
+            "detail": "Test webhook from RSPanel",
+        });
+        match state.http.post(&cfg.webhook_url).json(&body).timeout(std::time::Duration::from_secs(15)).send().await {
+            Ok(r) => results.push(json!({ "channel": "webhook", "ok": r.status().is_success(), "status": r.status().as_u16() })),
+            Err(e) => results.push(json!({ "channel": "webhook", "ok": false, "error": e.to_string() })),
+        }
+    }
+    if !cfg.email.is_empty() || !req.to.trim().is_empty() {
+        let to = if req.to.trim().is_empty() { cfg.email.clone() } else { req.to.trim().to_string() };
+        match crate::model::alerts::send_mail(&to, "RSPanel test notification", "This is a test message from RSPanel.").await {
+            Ok(_) => results.push(json!({ "channel": "email", "ok": true, "to": to })),
+            Err(e) => results.push(json!({ "channel": "email", "ok": false, "to": to, "error": e.msg })),
+        }
+    }
+    state.db.audit(&user.username, "alerts_test", "")?;
+    Ok(Json(json!({ "results": results })))
+}
+
+// ---------------- mail ----------------
+
+pub async fn mail_status(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::mail::status(&state).await?))
+}
+
+pub async fn mail_queue(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    let queue = crate::model::mail::queue(&state).await?;
+    Ok(Json(json!({ "queue": queue })))
+}
+
+pub async fn mail_aliases(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::mail::aliases(&state).await?))
+}
+
+#[derive(Deserialize)]
+pub struct MailAliasReq {
+    pub name: String,
+    pub targets: String,
+}
+
+pub async fn mail_alias_put(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<MailAliasReq>,
+) -> Res<Json<Value>> {
+    let r = crate::model::mail::set_alias(&state, crate::model::mail::AliasReq { name: req.name, targets: req.targets }).await?;
+    state.db.audit(&user.username, "mail_alias", &r["name"].as_str().unwrap_or(""))?;
+    Ok(Json(r))
+}
+
+pub async fn mail_alias_delete(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Res<Json<Value>> {
+    crate::model::mail::delete_alias(&state, &name).await?;
+    state.db.audit(&user.username, "mail_alias_delete", &name)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn mail_hostnames(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::mail::hostnames(&state).await?))
+}
+
+#[derive(Deserialize)]
+pub struct MailHostnameReq {
+    pub hostname: String,
+}
+
+pub async fn mail_hostname_add(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<MailHostnameReq>,
+) -> Res<Json<Value>> {
+    let r = crate::model::mail::add_hostname(&state, &req.hostname).await?;
+    state.db.audit(&user.username, "mail_hostname_add", &req.hostname)?;
+    Ok(Json(r))
+}
+
+pub async fn mail_hostname_delete(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(hostname): Path<String>,
+) -> Res<Json<Value>> {
+    crate::model::mail::remove_hostname(&state, &hostname).await?;
+    state.db.audit(&user.username, "mail_hostname_delete", &hostname)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn mail_flush(
+    State(state): State<SharedState>,
+    user: AuthUser,
+) -> Res<Json<Value>> {
+    let r = crate::model::mail::flush_queue(&state).await?;
+    state.db.audit(&user.username, "mail_flush", "")?;
+    Ok(Json(r))
+}
+
+#[derive(Deserialize)]
+pub struct MailToggleReq {
+    pub enable: bool,
+}
+
+pub async fn mail_toggle(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<MailToggleReq>,
+) -> Res<Json<Value>> {
+    let r = crate::model::mail::toggle(&state, req.enable).await?;
+    state.db.audit(&user.username, "mail_toggle", &req.enable.to_string())?;
+    Ok(Json(r))
+}
+
+pub async fn mail_reload(
+    State(state): State<SharedState>,
+    user: AuthUser,
+) -> Res<Json<Value>> {
+    let r = crate::model::mail::reload(&state).await?;
+    state.db.audit(&user.username, "mail_reload", "")?;
+    Ok(Json(r))
+}
+
+#[derive(Deserialize)]
+pub struct MailTestReq {
+    pub to: String,
+    #[serde(default)]
+    pub subject: String,
+}
+
+pub async fn mail_test(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<MailTestReq>,
+) -> Res<Json<Value>> {
+    let subject = if req.subject.trim().is_empty() {
+        "RSPanel test message".to_string()
+    } else {
+        req.subject.trim().to_string()
+    };
+    crate::model::alerts::send_mail(&req.to, &subject, "Test message sent from the RSPanel Mail page.").await?;
+    state.db.audit(&user.username, "mail_test", &req.to)?;
+    let _ = state;
+    Ok(Json(json!({ "ok": true, "to": req.to })))
+}
+
+// ---------------- dns ----------------
+
+#[derive(Deserialize)]
+pub struct DnsLookupQuery {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_dns_type")]
+    pub r#type: String,
+    #[serde(default)]
+    pub server: Option<String>,
+}
+
+fn default_dns_type() -> String {
+    "A".into()
+}
+
+pub async fn dns_lookup(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+    Query(q): Query<DnsLookupQuery>,
+) -> Res<Json<Value>> {
+    Ok(Json(
+        crate::model::dns::lookup(&state, &q.name, &q.r#type, q.server.as_deref()).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DnsPropagateQuery {
+    pub name: String,
+    #[serde(default = "default_dns_type")]
+    pub r#type: String,
+}
+
+pub async fn dns_propagate(
+    _user: AuthUser,
+    Query(q): Query<DnsPropagateQuery>,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::dns::propagate(&q.name, &q.r#type).await?))
+}
+
+pub async fn dns_hosts(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    Ok(Json(crate::model::dns::host_config(&state).await?))
+}
+
+#[derive(Deserialize)]
+pub struct HostsAddReq {
+    pub ip: String,
+    pub names: String,
+}
+
+pub async fn dns_hosts_add(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<HostsAddReq>,
+) -> Res<Json<Value>> {
+    let r = crate::model::dns::hosts_add(&state, &req.ip, &req.names).await?;
+    state.db.audit(&user.username, "hosts_add", &format!("{} {}", req.ip, req.names))?;
+    Ok(Json(r))
+}
+
+/// DNS health for every managed site (used by the Domains page).
+pub async fn dns_sites(
+    State(state): State<SharedState>,
+    _user: AuthUser,
+) -> Res<Json<Value>> {
+    let mut domains = Vec::new();
+    if let Ok(sites) = crate::model::hosting::list_sites(&state).await {
+        domains.extend(sites.into_iter().map(|s| s.name));
+    }
+    let rows = crate::model::dns::check_domains(&domains).await;
+    Ok(Json(json!({ "sites": rows })))
+}
+
+/// Restore the panel database from a panel backup archive.
+pub async fn backups_restore(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Res<Json<Value>> {
+    let r = crate::model::backup::restore(&state, &name).await?;
+    state.db.audit(&user.username, "panel_restore", &name)?;
+    // Restart so every in-memory cache (sessions, settings) reflects the
+    // restored database. Only if this process is the rspanel unit's main PID.
+    let own_pid = std::process::id().to_string();
+    let unit_pid = crate::model::cmd::run(
+        "systemctl",
+        &["show", "rspanel", "--property=MainPID", "--value"],
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .map(|o| o.stdout.trim().to_string())
+    .unwrap_or_default();
+    if !unit_pid.is_empty() && unit_pid == own_pid {
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            let _ = crate::presenter::service::panel_action("restart").await;
+        });
+    }
+    Ok(Json(r))
+}

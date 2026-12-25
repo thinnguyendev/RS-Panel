@@ -167,10 +167,14 @@ pub fn resolve(state: &State, name: &str) -> Res<PathBuf> {
     if !valid_backup_name(name) && !is_sql_dump(name) {
         return Err(AppError::bad("invalid backup name"));
     }
-    let path = backups_dir(state).join(name);
-    if path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+    // The name is a single component; combine it and verify the result stays
+    // in the backups directory (the absolute root prefix is expected here).
+    let dir = backups_dir(state);
+    let path = dir.join(name);
+    if path.parent() != Some(dir.as_path())
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
     {
         return Err(AppError::bad("invalid backup name"));
     }
@@ -223,4 +227,74 @@ mod tests {
         assert_eq!(classify("db-20261223.sql"), "database");
         assert_eq!(classify("other.tar.gz"), "other");
     }
+}
+
+/// Restore the panel database from a SQLite snapshot. The current DB is first
+/// copied aside (so a failed or unwanted restore can be undone by hand) and
+/// then replaced page-by-page with SQLite's online backup API, which is safe
+/// while the panel is running. Only `panel-*.tar.gz` archives that contain a
+/// `data/rspanel.sqlite` snapshot are accepted; the config file in the archive
+/// is NOT applied automatically.
+pub async fn restore(state: &State, name: &str) -> Res<Value> {
+    let archive = resolve(state, name)?;
+    if !archive.exists() {
+        return Err(AppError::new(
+            axum::http::StatusCode::NOT_FOUND,
+            "backup not found",
+        ));
+    }
+    if !name.starts_with("panel-") {
+        return Err(AppError::bad("only panel backups can be restored"));
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let stage = state.cfg.data_path(&format!(".restore-{stamp}"));
+    let _ = tokio::fs::remove_dir_all(&stage).await;
+    tokio::fs::create_dir_all(&stage).await?;
+    let archive_s = archive.to_string_lossy().to_string();
+    let stage_s = stage.to_string_lossy().to_string();
+    let out = cmd::run("tar", &["-xzf", &archive_s, "-C", &stage_s, "./data/rspanel.sqlite"], T).await?;
+    if !out.success {
+        let _ = tokio::fs::remove_dir_all(&stage).await;
+        return Err(AppError::bad(format!("cannot extract backup: {}", out.error_text())));
+    }
+    let snapshot = stage.join("data").join("rspanel.sqlite");
+    if !snapshot.exists() {
+        let _ = tokio::fs::remove_dir_all(&stage).await;
+        return Err(AppError::bad("backup does not contain a panel database snapshot"));
+    }
+    // Validate the snapshot before touching the live database.
+    {
+        use rusqlite::Connection;
+        let conn = Connection::open(&snapshot).map_err(|e| AppError::bad(format!("snapshot open: {e}")))?;
+        let users: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .map_err(|e| AppError::bad(format!("snapshot is not a panel database: {e}")))?;
+        if users < 1 {
+            let _ = tokio::fs::remove_dir_all(&stage).await;
+            return Err(AppError::bad("snapshot has no accounts; refusing to restore"));
+        }
+    }
+    let live = state.cfg.data_path("rspanel.sqlite");
+    let safety = state.cfg.data_path(&format!("rspanel-pre-restore-{stamp}.sqlite"));
+    // Keep a copy of the current DB for manual rollback.
+    std::fs::copy(&live, &safety).map_err(|e| AppError::bad(format!("cannot save current database: {e}")))?;
+
+    // Replace the live database through SQLite's backup API.
+    {
+        use rusqlite::Connection;
+        let src = Connection::open(&snapshot).map_err(|e| AppError::bad(format!("snapshot open: {e}")))?;
+        let mut dst = Connection::open(&live).map_err(|e| AppError::bad(format!("live db open: {e}")))?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)
+            .map_err(|e| AppError::bad(format!("restore init: {e}")))?;
+        backup
+            .run_to_completion(64, std::time::Duration::from_millis(1), None)
+            .map_err(|e| AppError::bad(format!("restore failed: {e}")))?;
+    }
+    let _ = tokio::fs::remove_dir_all(&stage).await;
+    Ok(json!({
+        "ok": true,
+        "restored": name,
+        "safety_copy": safety.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        "restart_required": true,
+    }))
 }

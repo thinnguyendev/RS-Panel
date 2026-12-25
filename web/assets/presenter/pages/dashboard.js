@@ -9,7 +9,7 @@ registerView('/', {
   async render(root) {
     root.innerHTML = dashboardPageHtml();
 
-    const st = { info: null, history: [], timer: null, ws: null, services: [], sites: [], certs: [], security: null };
+    const st = { info: null, history: [], timer: null, ws: null, services: [], sites: [], certs: [], security: null, alertCount: 0 };
 
     const renderStats = () => {
       const info = st.info;
@@ -36,6 +36,7 @@ registerView('/', {
         sites: st.sites,
         certs: st.certs,
         security: st.security,
+        alertCount: st.alertCount || 0,
       });
     };
 
@@ -51,6 +52,8 @@ registerView('/', {
         st.sites = sites.sites || [];
         st.certs = st.sites.map((s) => s.status?.cert).filter(Boolean);
         st.security = sec || null;
+        const al = await GET('/api/alerts').catch(() => null);
+        st.alertCount = al?.active?.length || 0;
         renderAttention();
       } catch { /* leave the strip as-is */ }
     };

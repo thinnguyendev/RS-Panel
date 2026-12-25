@@ -814,3 +814,18 @@ pre.logs {
 
 /* ---------- accounts page ---------- */
 #acc-list .row-actions, #pb-list .row-actions { gap: 4px; }
+
+
+/* ---------- alerts ---------- */
+.alert-list { display: flex; flex-direction: column; }
+.alert-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px 18px; border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+}
+.alert-row:last-child { border-bottom: none; }
+.alert-row.critical { border-left-color: var(--red); }
+.alert-row.warning { border-left-color: var(--amber); }
+.alert-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.alert-main b { font-size: 13px; font-weight: 600; }
+.alert-meta { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }

@@ -2,6 +2,7 @@
 //! (Nginx, acme.sh, systemd, Docker, databases). Nothing here knows about
 //! HTTP, JSON request shapes or the web UI.
 
+pub mod alerts;
 pub mod auth;
 pub mod backup;
 pub mod caddy;
@@ -10,12 +11,14 @@ pub mod config;
 pub mod cron;
 pub mod databases;
 pub mod db;
+pub mod dns;
 pub mod docker;
 pub mod err;
 pub mod files;
 pub mod firewall;
 pub mod ftp;
 pub mod hosting;
+pub mod mail;
 pub mod monitor;
 pub mod plugins;
 pub mod realtime;

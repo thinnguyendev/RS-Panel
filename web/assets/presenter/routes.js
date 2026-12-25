@@ -20,6 +20,8 @@ const NAV_GROUPS = [
     { path: '/apps', label: 'Apps', icon: 'layers' },
     { path: '/services', label: 'Services', icon: 'activity' },
     { path: '/plugins', label: 'Software', icon: 'layers' },
+    { path: '/mail', label: 'Mail', icon: 'mail' },
+    { path: '/dns', label: 'DNS', icon: 'globe' },
   ] },
   { label: 'Server', items: [
     { path: '/files', label: 'Files', icon: 'folder' },
@@ -29,6 +31,7 @@ const NAV_GROUPS = [
   ] },
   { label: 'System', items: [
     { path: '/security', label: 'Security', icon: 'shield' },
+    { path: '/alerts', label: 'Alerts', icon: 'bell' },
     { path: '/accounts', label: 'Accounts', icon: 'users' },
     { path: '/audit', label: 'Activity', icon: 'activity' },
     { path: '/settings', label: 'Settings', icon: 'settings' },

@@ -114,6 +114,7 @@ function panelBackupsTableHtml(backups) {
           <td>
             <div class="row-actions">
               <a class="btn sm" href="${esc(apiUrl('/api/backups/' + encodeURIComponent(b.name)))}" download title="Download" aria-label="Download">${icon('download', 14)}</a>
+              ${b.kind === 'panel' ? `<button class="btn sm" data-pb-restore="${esc(b.name)}" title="Restore panel database from this backup" aria-label="Restore">${icon('history', 14)}</button>` : ''}
               <button class="btn sm danger" data-pb-del="${esc(b.name)}" title="Delete backup" aria-label="Delete backup">${icon('trash', 14)}</button>
             </div>
           </td>

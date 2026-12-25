@@ -194,7 +194,7 @@ pub async fn action(state: &State, name: &str, action: &str) -> Res<Value> {
     Ok(json!({ "ok": true, "action": verb, "service": name }))
 }
 
-fn human_bytes(n: u64) -> String {
+pub fn human_bytes(n: u64) -> String {
     const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut i = 0usize;
