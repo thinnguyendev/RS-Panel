@@ -22,6 +22,7 @@ const NAV_GROUPS = [
     { path: '/plugins', label: 'Software', icon: 'layers' },
     { path: '/mail', label: 'Mail', icon: 'mail' },
     { path: '/dns', label: 'DNS', icon: 'globe' },
+    { path: '/cloudflare', label: 'Cloudflare', icon: 'cloud' },
   ] },
   { label: 'Server', items: [
     { path: '/files', label: 'Files', icon: 'folder' },
