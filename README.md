@@ -223,7 +223,8 @@ See [`config.example.toml`](./config.example.toml). Key fields:
 - `files_root` / `apps_dir` — file manager sandbox root and Compose directory.
 - `[hosting]` — Nginx, acme.sh, Pure-FTPd and web-root paths.
 - `[mysql]` — MariaDB admin credentials (never returned by the API).
-- `trust_proxy` — set when behind a reverse proxy that sets `X-Forwarded-For`
+- `trust_proxy` — set when behind exactly one reverse proxy that appends to (or
+  overwrites) `X-Forwarded-For`; the last entry is used as the client IP
   (also marks cookies `Secure`).
 - `public_ip` — optional; flags domains whose DNS does not resolve to it.
 - `terminal_user` — drops the terminal shell to this user when running as root.
