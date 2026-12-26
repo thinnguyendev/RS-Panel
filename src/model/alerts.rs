@@ -258,7 +258,7 @@ pub async fn run_once(state: &State) -> Res<Value> {
     let active_keys: Vec<String> = findings.iter().map(|f| f.key.clone()).collect();
 
     // Resolve alerts whose condition cleared.
-    for row in state.db.alerts_active(500)? {
+    for row in state.db.alerts_active(0, 500)? {
         let key = row["key"].as_str().unwrap_or("").to_string();
         if !active_keys.contains(&key) {
             state.db.resolve_alert(&key)?;
@@ -279,7 +279,7 @@ pub async fn run_once(state: &State) -> Res<Value> {
     }
 
     // Notify once for each alert that has not been notified yet.
-    for row in state.db.alerts_active(100)? {
+    for row in state.db.alerts_active(0, 100)? {
         if row["notified"].as_bool().unwrap_or(false) {
             continue;
         }

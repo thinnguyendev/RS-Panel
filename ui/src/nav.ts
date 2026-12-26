@@ -19,7 +19,8 @@ export const NAV: { label: string; items: NavItem[] }[] = [
   { label: 'Server', items: [
     { path: '/terminal', label: 'Terminal', icon: 'terminal', words: 'shell console ssh' },
     { path: '/docker', label: 'Docker', icon: 'deployed_code', words: 'containers images compose apps volumes' },
-    { path: '/services', label: 'Services', icon: 'settings_backup_restore', words: 'systemd software restart nginx config' },
+    { path: '/software', label: 'Software', icon: 'install_desktop', words: 'install upgrade version nginx apache php mysql mariadb postgresql redis docker wordpress node nvm config' },
+    { path: '/services', label: 'Services', icon: 'settings_backup_restore', words: 'systemd restart start stop' },
     { path: '/processes', label: 'Processes', icon: 'memory', words: 'kill top cpu' },
     { path: '/cron', label: 'Cron jobs', icon: 'schedule', words: 'scheduled tasks crontab' },
     { path: '/logs', label: 'Logs', icon: 'receipt_long', words: 'journal syslog error access' },

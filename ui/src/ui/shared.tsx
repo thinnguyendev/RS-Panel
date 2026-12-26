@@ -15,6 +15,15 @@ export const JOB_TONE: Record<Job['status'], Tone> = { running: 'info', success:
 const JOB_LABEL: Record<Job['status'], string> = { running: 'Running', success: 'Finished', failed: 'Failed', interrupted: 'Interrupted' };
 export const JobStatus = ({ job }: { job: Job }) => <Status tone={JOB_TONE[job.status]}>{JOB_LABEL[job.status]}{job.status === 'failed' && job.exit_code !== null && ` (exit ${job.exit_code})`}</Status>;
 
+/** Tells the notification list that alerts were read, resolved or checked. */
+export const alertEvents = new EventTarget();
+export interface Alert { id: number; ts: string; key: string; severity: string; title: string; detail: string | null; resolved_at: string | null; read: boolean }
+export const ALERT_TONE: Record<string, Tone> = { critical: 'bad', warning: 'warn', info: 'info' };
+export async function markAlerts(ids: number[], read = true) {
+  await POST('alerts/read', { ids, read });
+  alertEvents.dispatchEvent(new Event('change'));
+}
+
 /** Tells the shell to refresh its running-jobs indicator. */
 export const jobEvents = new EventTarget();
 

@@ -14,7 +14,7 @@ const TYPES: &[&str] = &[
     "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
 
-async fn login_accounts() -> Res<Vec<(String, String)>> {
+pub async fn login_accounts() -> Res<Vec<(String, String)>> {
     let v = crate::model::security::accounts().await?;
     Ok(v["accounts"]
         .as_array()

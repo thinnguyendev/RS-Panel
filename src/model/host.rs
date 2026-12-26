@@ -76,7 +76,7 @@ pub async fn updates() -> Res<Value> {
     }))
 }
 
-const APT: &str = "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l\napt_get() { apt-get -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"$@\"; }\n";
+pub const APT: &str = "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l\napt_get() { apt-get -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"$@\"; }\n";
 
 pub async fn refresh_updates(state: &State, user: &str) -> Res<Job> {
     jobs::start(state, "apt", "Check for updates", user, &format!("{APT}apt_get update")).await

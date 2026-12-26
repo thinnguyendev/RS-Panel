@@ -74,7 +74,7 @@ function Traffic({ name }: { name: string }) {
 }
 
 function Settings({ s, reload }: { s: Site; reload: () => Promise<void> }) {
-  const f = useForm({ kind: s.kind, root: s.root, proxy_target: s.proxy_target, php_version: s.php_version || '84', redirect_url: s.redirect_url, extra: s.extra, ssl: s.ssl });
+  const f = useForm({ kind: s.kind, root: s.root, proxy_target: s.proxy_target, php_version: s.php_version, redirect_url: s.redirect_url, extra: s.extra, ssl: s.ssl });
   const a = useForm({ aliases: s.aliases.join(', '), state: s.state as string, message: s.maintenance_message });
   return (
     <div className="stack narrow">

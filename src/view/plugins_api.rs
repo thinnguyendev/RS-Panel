@@ -102,6 +102,16 @@ pub async fn plugin_config_get(
     })))
 }
 
+/// Most system files are read-only inside the service sandbox, so fall back to
+/// a transient unit.
+async fn write_config(path: &str, bytes: &[u8]) -> Res<()> {
+    if tokio::fs::OpenOptions::new().write(true).open(path).await.is_ok() {
+        return Ok(tokio::fs::write(path, bytes).await?);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| AppError::bad("the file is not text"))?;
+    crate::model::cmd::write_system_file(path, Some(text)).await
+}
+
 /// Write a component's primary config. When `test` is set (default true),
 /// the component's config test runs first and the write is refused when the
 /// new content does not pass — the old file stays untouched.
@@ -116,13 +126,13 @@ pub async fn plugin_config_put(
     let old = tokio::fs::read(path).await.unwrap_or_default();
     // Write the candidate, run the component's config test, and restore the
     // previous file when the test rejects it.
-    tokio::fs::write(path, req.content.as_bytes()).await?;
+    write_config(path, req.content.as_bytes()).await?;
     let tested = if q.test {
         match plugins::test_config(&id).await {
             Ok(r) if r["supported"] == true => {
                 if r["ok"] != true {
                     // Restore the old content before reporting the failure.
-                    let _ = tokio::fs::write(path, &old).await;
+                    let _ = write_config(path, &old).await;
                     return Err(AppError::bad(format!(
                         "config test failed; previous file restored:\n{}",
                         r["output"].as_str().unwrap_or("")
@@ -516,12 +526,12 @@ pub async fn entrance_rotate(
 
 pub async fn alerts_state(
     State(state): State<SharedState>,
-    _user: AuthUser,
+    user: AuthUser,
 ) -> Res<Json<Value>> {
     let cfg = crate::model::alerts::load_settings(&state);
     Ok(Json(json!({
         "settings": cfg,
-        "active": state.db.alerts_active(200)?,
+        "active": state.db.alerts_active(user.id, 200)?,
         "defaults": crate::model::alerts::AlertSettings::default(),
     })))
 }
@@ -538,11 +548,11 @@ pub async fn alerts_save(
 
 pub async fn alerts_history(
     State(state): State<SharedState>,
-    _user: AuthUser,
+    user: AuthUser,
 ) -> Res<Json<Value>> {
     Ok(Json(json!({
-        "alerts": state.db.alerts_history(200)?,
-        "active": state.db.alerts_active(200)?,
+        "alerts": state.db.alerts_history(user.id, 200)?,
+        "active": state.db.alerts_active(user.id, 200)?,
     })))
 }
 
@@ -554,6 +564,27 @@ pub async fn alerts_run(
     let out = crate::model::alerts::run_once(&state).await?;
     state.db.audit(&user.username, "alerts_run", "")?;
     Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct AlertReadReq {
+    /// Empty means every alert.
+    #[serde(default)]
+    pub ids: Vec<i64>,
+    pub read: bool,
+}
+
+/// Mark alerts as read or unread for the signed-in user only.
+pub async fn alerts_read(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<AlertReadReq>,
+) -> Res<Json<Value>> {
+    if req.ids.len() > 1000 {
+        return Err(AppError::bad("too many alerts"));
+    }
+    state.db.alerts_mark(user.id, &req.ids, req.read)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn alerts_resolve(
