@@ -416,6 +416,7 @@ nginx_ready() {
   nginx -t >>"$LOG" 2>&1 || { tail -n 5 "$LOG" >&2; die "Nginx does not accept the configuration; see $LOG"; }
   systemctl enable nginx >>"$LOG" 2>&1; systemctl restart nginx
   "$BIN" default-page on >>"$LOG" 2>&1 || warn "The page for unknown domains could not be turned on"
+  "$BIN" waf block >>"$LOG" 2>&1 || warn "Website protection could not be turned on"
 }
 
 certificate() {
@@ -591,6 +592,10 @@ do_uninstall() {
     [ "$a" = REMOVE ] || die "nothing was removed"
   fi
   systemctl disable --now rspanel >/dev/null 2>&1 || true
+  # Websites must not point to rules that are about to be deleted.
+  if [ $PURGE = 1 ] && [ -x "$BIN" ] && ! "$BIN" waf off >>"$LOG" 2>&1 && grep -rqs "# rspanel-waf" "$NGX" /www/server/panel/vhost/nginx; then
+    die "Website protection could not be turned off, so nothing was deleted; see $LOG"
+  fi
   rm -f "$UNIT" "$BIN"
   local j=/etc/fail2ban/jail.d/rspanel; [ ! -f $j.local ] || mv -f $j.local $j.off
   # Both are kept under names that Nginx and Fail2Ban do not read, for a later installation.

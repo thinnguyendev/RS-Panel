@@ -51,6 +51,8 @@ pub struct Shield {
     pub panel: bool,
     pub web: bool,
     pub wordpress: bool,
+    /// Whoever keeps hitting the rules of the website protection.
+    pub waf: bool,
     pub repeat: bool,
     /// Failures allowed within the window, and how long a ban lasts.
     pub max_failures: u32,
@@ -70,12 +72,12 @@ pub struct Shield {
 }
 impl Default for Shield {
     fn default() -> Self {
-        Shield { ssh: false, panel: false, web: false, wordpress: false, repeat: false, max_failures: 5, window_minutes: 10, ban_minutes: 60, longer: true, allow: vec![], requests_per_second: 0, burst: 60, connections: 0, real_ip: false, kernel: false }
+        Shield { ssh: false, panel: false, web: false, wordpress: false, waf: false, repeat: false, max_failures: 5, window_minutes: 10, ban_minutes: 60, longer: true, allow: vec![], requests_per_second: 0, burst: 60, connections: 0, real_ip: false, kernel: false }
     }
 }
 impl Shield {
     fn jails(&self) -> bool {
-        self.ssh || self.panel || self.web || self.wordpress || self.repeat
+        self.ssh || self.panel || self.web || self.wordpress || self.waf || self.repeat
     }
     fn nginx(&self) -> bool {
         self.requests_per_second > 0 || self.connections > 0 || self.real_ip
@@ -134,6 +136,9 @@ const FILTER_WEB: &str = "# Written by RS Panel.\n[Definition]\nfailregex = ^<HO
 // A successful WordPress sign-in answers 302, a failed one 200.
 const FILTER_WORDPRESS: &str = "# Written by RS Panel.\n[Definition]\nfailregex = ^<HOST> \\S+ \\S+ \\[[^\\]]*\\] \"POST [^\"]*/wp-login\\.php[^\"]*\" (?:200|401|403|429) \n            ^<HOST> \\S+ \\S+ \\[[^\\]]*\\] \"POST [^\"]*/xmlrpc\\.php[^\"]*\" (?:401|403|405|429) \n";
 
+// Crawlers are only turned away; banning is for attacks.
+const FILTER_WAF: &str = "# Written by RS Panel.\n[Definition]\nfailregex = ^\\s*(?:custom|scanner|probe|inject)\\tblock\\t<HOST>\\t\ndatepattern = ^%%Y-%%m-%%dT%%H:%%M:%%S%%z\n";
+
 fn jail_file(state: &State, s: &Shield, ssh_port: &str, auth_log: bool) -> String {
     let ignore: Vec<&str> = LOCAL.iter().chain(CLOUDFLARE).copied().chain(s.allow.iter().map(String::as_str)).collect();
     let mut out = String::from("# Written by RS Panel (Firewall, Attack protection). Changes here are overwritten.\n");
@@ -148,6 +153,9 @@ fn jail_file(state: &State, s: &Shield, ssh_port: &str, auth_log: bool) -> Strin
     }
     if s.panel {
         jail("rspanel-panel", &format!("filter = rspanel-panel\nbackend = auto\nlogpath = {}\n", state.cfg.data_path("signin.log").display()), 1);
+    }
+    if s.waf {
+        jail("rspanel-waf", &format!("filter = rspanel-waf\nbackend = auto\nlogpath = {}\n", state.cfg.data_path("waf.log").display()), 1);
     }
     if let Some(logs) = web_logs(state) {
         if s.web {
@@ -170,12 +178,13 @@ async fn apply_jails(state: &State, s: &Shield) -> Res<()> {
     }
     if s.jails() {
         // Fail2Ban refuses a jail whose log does not exist yet.
-        let log = state.cfg.data_path("signin.log");
-        if !log.exists() {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log)?;
+        for log in ["signin.log", "waf.log"].map(|l| state.cfg.data_path(l)) {
+            if !log.exists() {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log)?;
+            }
         }
-        for (n, text) in [("panel", FILTER_PANEL), ("web", FILTER_WEB), ("wordpress", FILTER_WORDPRESS)] {
+        for (n, text) in [("panel", FILTER_PANEL), ("web", FILTER_WEB), ("wordpress", FILTER_WORDPRESS), ("waf", FILTER_WAF)] {
             let path = format!("/etc/fail2ban/filter.d/rspanel-{n}.conf");
             if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
                 cmd::write_system_file(&path, Some(text)).await?;
@@ -294,8 +303,8 @@ pub async fn save(state: &State, mut new: Shield) -> Res<()> {
     let old = load(state);
     let store = |s: &Shield| state.db.set_setting(SETTINGS, &serde_json::to_string(s)?);
     let mut now = old.clone();
-    let jails_changed = (new.ssh, new.panel, new.web, new.wordpress, new.repeat, new.max_failures, new.window_minutes, new.ban_minutes, new.longer, &new.allow)
-        != (old.ssh, old.panel, old.web, old.wordpress, old.repeat, old.max_failures, old.window_minutes, old.ban_minutes, old.longer, &old.allow);
+    let jails_changed = (new.ssh, new.panel, new.web, new.wordpress, new.waf, new.repeat, new.max_failures, new.window_minutes, new.ban_minutes, new.longer, &new.allow)
+        != (old.ssh, old.panel, old.web, old.wordpress, old.waf, old.repeat, old.max_failures, old.window_minutes, old.ban_minutes, old.longer, &old.allow);
     if jails_changed {
         if new.ssh && !old.ssh && security::fail2ban().await?["jails"].as_array().is_some_and(|j| j.iter().any(|j| j["name"] == "sshd")) {
             // Taking over the distribution's own jail is fine, a hand-made one is not ours.
@@ -315,6 +324,9 @@ pub async fn save(state: &State, mut new: Shield) -> Res<()> {
         apply_nginx(state, &new).await?;
         now = Shield { kernel: old.kernel, ..new.clone() };
         store(&now)?;
+    }
+    if new.allow != old.allow {
+        crate::model::waf::refresh(state).await?;
     }
     if new.kernel != now.kernel {
         apply_kernel(state, new.kernel).await?;
