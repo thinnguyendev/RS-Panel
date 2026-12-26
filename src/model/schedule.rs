@@ -303,6 +303,11 @@ fn is_copy_of(file: &str, prefix: &str, suffix: &str) -> bool {
 }
 
 async fn execute(state: &State, p: &Plan) -> Res<String> {
+    // The name may have been given up and taken by someone else since the
+    // schedule was made; an account only ever gets copies of what it owns.
+    if p.owner != 0 && crate::model::access::owner(state, &p.kind, &p.target).map(|o| o.0) != Some(p.owner) {
+        return Err(AppError::bad(format!("{} no longer belongs to this account", p.target)));
+    }
     let result = match p.kind.as_str() {
         "site" => backup_site(state, &p.target).await?,
         "mysql" => crate::model::databases::backup(state, &p.target).await?,

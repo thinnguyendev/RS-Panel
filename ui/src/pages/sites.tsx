@@ -1,12 +1,13 @@
 import { can, DEL, enc, GET, isMember, POST, PUT, useApi } from '../api';
-import { plural } from '../format';
+import { fmtNum, plural } from '../format';
 import { go, useQueryState } from '../router';
-import { Banner, Button, confirm, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Status, Switch, Table, Tag, TextField, toast, Two, useForm, type FormLike } from '../ui';
+import { Banner, Button, confirm, Dialog, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Status, Switch, Table, Tag, TextField, toast, Two, useForm, type FormLike } from '../ui';
+import { Spark } from '../ui/chart';
 import { handBack, openLog } from '../ui/shared';
 
 export interface Site {
   name: string; root: string; kind: 'static' | 'php' | 'proxy' | 'redirect'; proxy_target: string; php_version: string; redirect_url: string;
-  ssl: boolean; ssl_mode: string; aliases: string[]; extra: string; managed: boolean; state: 'active' | 'maintenance' | 'suspended'; maintenance_message: string; owner?: string | null; root_exists?: boolean;
+  ssl: boolean; ssl_mode: string; aliases: string[]; extra: string; managed: boolean; state: 'active' | 'maintenance' | 'suspended'; maintenance_message: string; owner?: string | null; /** Its folder in the file manager. */ folder?: string | null; root_exists?: boolean;
   status?: { cert: { days_left: number; issuer: string; expires: number | string; sans?: string[] } | null; cert_error?: string | null };
 }
 export const KIND: Record<Site['kind'], string> = { static: 'Static', php: 'PHP', proxy: 'Reverse proxy', redirect: 'Redirect' };
@@ -19,8 +20,39 @@ export function CertTag({ site }: { site: Site }) {
   return <Tag tone={c.days_left <= 0 ? 'bad' : c.days_left <= 21 ? 'warn' : 'ok'}>{c.days_left <= 0 ? 'Expired' : `${c.days_left} days`}</Tag>;
 }
 export const SiteState = ({ s }: { s: Site }) => <Status tone={s.state === 'active' ? 'ok' : 'warn'}>{s.state === 'active' ? 'Live' : s.state === 'maintenance' ? 'Maintenance' : 'Paused'}</Status>;
+export const canBrowse = (s: Site) => can('files.view') && s.folder !== undefined && s.folder !== null && (s.kind === 'static' || s.kind === 'php');
+export const openFolder = (s: Site) => go('/files', s.folder ? { path: s.folder } : undefined);
 export const siteUrl = (s: Site) => `${s.ssl ? 'https' : 'http'}://${s.name}`;
 export const siteLog = (name: string, error = false) => openLog(`${name} · ${error ? 'error' : 'access'} log`, `sites/logs/${enc(name)}?tail=500${error ? '&error=true' : ''}`, (r) => r.lines ?? []);
+
+interface DnsResult { name: string; result: 'created' | 'exists' | 'no_zone' | 'error'; detail: string }
+/** Say what happened at Cloudflare; only trouble needs a window. */
+export function showDns(list: DnsResult[] | undefined) {
+  if (!list?.length) return;
+  const made = list.filter((d) => d.result === 'created');
+  if (made.length) toast(`${plural(made.length, 'DNS record')} created`);
+  if (made.length === list.length) return;
+  openDialog((close) => (
+    <Dialog title="DNS records" close={close} actions={<Button kind="filled" onClick={close}>Done</Button>}>
+      <p>The website was created. These are its DNS records:</p>
+      <ul className="note-list">{list.map((d) => <li key={d.name}><Tag tone={d.result === 'created' ? 'ok' : d.result === 'error' ? 'bad' : 'warn'}>{d.result === 'created' ? 'Created' : d.result === 'exists' ? 'Kept' : d.result === 'no_zone' ? 'Not in Cloudflare' : 'Failed'}</Tag><span className="break"><span className="mono">{d.name}</span> {d.detail}</span></li>)}</ul>
+    </Dialog>
+  ));
+}
+/** Offer missing DNS records, once a Cloudflare account is connected. */
+export function DnsOption({ f, names }: { f: FormLike; names: string[] }) {
+  const q = useApi<{ zones: { name: string }[] }>(isMember() ? null : 'cloudflare/zones');
+  const zones = q.data?.zones ?? [];
+  if (!zones.length) return null;
+  const known = names.filter(Boolean).filter((n) => zones.some((z) => n === z.name || n.endsWith(`.${z.name}`)));
+  return (
+    <div>
+      <Switch label="Create missing DNS records in Cloudflare" {...f.check('dns')} />
+      {f.v.dns && <Switch label="Proxy them through Cloudflare" {...f.check('dns_proxied')} />}
+      <p className="muted small">{names.some(Boolean) && !known.length ? 'This domain is not in the connected Cloudflare account.' : 'For the domain and its aliases, subdomains too. Records that exist are not changed.'}</p>
+    </div>
+  );
+}
 
 /** PHP versions installed on this server. */
 function PhpSelect({ f }: { f: FormLike }) {
@@ -49,20 +81,22 @@ export function SiteFields({ f }: { f: FormLike }) {
 export const splitList = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
 function CreateSite({ close, done }: { close: () => void; done: () => Promise<void> }) {
-  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '', redirect_url: '', ssl: false });
+  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '', redirect_url: '', ssl: false, dns: true, dns_proxied: false });
   return (
     <FormDialog title="New website" submit="Create website" close={close} onSubmit={async () => {
       const name = f.v.name.trim().toLowerCase();
-      await POST('sites', { ...f.v, name, aliases: splitList(f.v.aliases), ssl_mode: f.v.ssl ? 'acme' : 'none', extra: '' });
+      const r = await POST('sites', { ...f.v, name, aliases: splitList(f.v.aliases), ssl_mode: f.v.ssl ? 'acme' : 'none', extra: '' });
       toast('Website created');
+      showDns(r.dns);
       void done();
       go(`/site/${enc(name)}`, f.v.ssl ? { tab: 'ssl' } : undefined);
     }}>
       <FormGrid>
-        <TextField label="Domain" mono placeholder="example.com" required autoFocus wide hint="Point its DNS at this server first." {...f.bind('name')} />
+        <TextField label="Domain" mono placeholder="example.com" required autoFocus wide hint="Its DNS has to point at this server." {...f.bind('name')} />
         <TextField label="Aliases" mono placeholder="www.example.com" wide hint="Separate several names with a comma or space." {...f.bind('aliases')} />
         <SiteFields f={f} />
       </FormGrid>
+      <DnsOption f={f} names={[f.v.name.trim().toLowerCase(), ...splitList(f.v.aliases.toLowerCase())]} />
       {isMember() ? <p className="muted small">Issue a certificate under HTTPS after the domain points at this server.</p> : <Switch label="Use HTTPS (you issue the certificate next)" {...f.check('ssl')} />}
     </FormDialog>
   );
@@ -89,6 +123,12 @@ function DeleteSite({ s, close, done }: { s: Site; close: () => void; done: () =
 
 export default function Sites() {
   const q = useApi<{ sites: Site[] }>('sites');
+  const hits = useApi<{ sites: Record<string, { requests: number; hours: number[]; partial: boolean }> }>('sites-traffic', 60_000);
+  const requests = (s: Site) => {
+    const t = hits.data?.sites[s.name];
+    if (!t) return hits.data ? <span className="muted">No log</span> : '';
+    return <Spark values={t.hours} total={fmtNum(t.requests)} partial={t.partial} label={`${t.partial ? 'At least ' : ''}${plural(t.requests, 'request')} in 24 hours, ${fmtNum(Math.max(...t.hours))} in the busiest hour`} />;
+  };
   const [find, setFind] = useQueryState('q', '');
   const create = () => openDialog((close) => <CreateSite close={close} done={q.reload} />);
   const pause = async (s: Site) => {
@@ -111,12 +151,14 @@ export default function Sites() {
             { head: 'Domain', sort: (s) => s.name, cell: (s) => <Two a={s.name} b={s.aliases.join(', ')} /> },
             { head: 'Status', sort: (s) => s.state, cell: (s) => <SiteState s={s} /> },
             { head: 'Type', sort: (s) => s.kind, cell: (s) => KIND[s.kind] },
-            { head: 'Target', grow: true, cell: (s) => <span className="mono">{target(s)}</span> },
+            { head: 'Requests, 24 h', desc: true, sort: (s) => hits.data?.sites[s.name]?.requests ?? -1, cell: requests },
+            { head: 'Target', grow: true, cell: (s) => <span className="mono cap" title={target(s)}>{target(s)}</span> },
             ...(d.sites.some((s) => s.owner) && !isMember() ? [{ head: 'Owner', sort: (s: Site) => s.owner ?? '', cell: (s: Site) => (s.owner ? <Tag tone="info">{s.owner}</Tag> : 'Administrators') }] : []),
             { head: 'Certificate', sort: (s) => s.status?.cert?.days_left ?? -1, cell: (s) => <CertTag site={s} /> },
           ]}
           actions={(s) => [
             { label: 'Open website', icon: 'open_in_new', main: true, onClick: () => { window.open(siteUrl(s), '_blank', 'noreferrer'); } },
+            canBrowse(s) && { label: 'Open folder', icon: 'folder_open', main: true, onClick: () => openFolder(s) },
             { label: 'Settings', icon: 'settings', onClick: () => go(`/site/${enc(s.name)}`) },
             { label: 'Access log', icon: 'receipt_long', onClick: () => siteLog(s.name) },
             { label: 'Error log', icon: 'warning', onClick: () => siteLog(s.name, true) },

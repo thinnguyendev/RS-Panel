@@ -1,5 +1,5 @@
 /** Dialogs, confirmations and snackbars, callable from anywhere. */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Banner, Button, Icon, IconButton, TextField, type IconName } from './index';
 
 function store<T>(value: T) {
@@ -26,7 +26,7 @@ export function openDialog(render: Entry['render']): () => void {
 function closeDialog(id: number) {
   dialogs.set(dialogs.get().map((d) => (d.id === id ? { ...d, open: false } : d)));
   // Keep the content mounted until the exit motion has finished.
-  setTimeout(() => dialogs.set(dialogs.get().filter((d) => d.id !== id)), 220);
+  setTimeout(() => dialogs.set(dialogs.get().filter((d) => d.id !== id)), 280);
 }
 export function closeAllDialogs() { dialogs.get().forEach((d) => closeDialog(d.id)); }
 
@@ -35,7 +35,7 @@ export function DialogHost() {
 }
 function DialogFrame({ open, children }: { open: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current!;
     if (open && !el.open) el.showModal();
     if (!open && el.open) el.close();

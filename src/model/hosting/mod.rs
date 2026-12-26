@@ -139,6 +139,24 @@ fn scan_vhost(content: &str) -> VhostScan {
     s
 }
 
+/// `sites.json` is read, changed and written as a whole, so only one request
+/// may do that at a time.
+static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Folders that must never become a website: publishing them would expose the
+/// system, and taking them over would break it.
+fn site_folder(state: &State, root: &str) -> Res<()> {
+    let real = Path::new(root).canonicalize().unwrap_or_else(|_| root.into());
+    let data = Path::new(&state.cfg.data_dir).canonicalize().unwrap_or_else(|_| state.cfg.data_dir.clone().into());
+    for p in [Path::new(root), &real] {
+        let closed = ["/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/root", "/bin", "/sbin", "/lib", "/usr/bin", "/usr/sbin", "/usr/lib"].iter().any(|c| p.starts_with(c));
+        if closed || p.components().count() < 3 || p.components().any(|c| c == std::path::Component::ParentDir) || p.starts_with(&data) || data.starts_with(p) {
+            return Err(AppError::bad(format!("{} is a system folder and cannot be a website", p.display())));
+        }
+    }
+    Ok(())
+}
+
 fn read_meta(state: &State) -> Res<Vec<Site>> {
     let path = state.cfg.data_path("sites.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -161,6 +179,8 @@ fn write_meta(state: &State, sites: &[Site]) -> Res<()> {
 /// Import existing vhost files the first time the panel runs, so the pre-existing
 /// websites (created by aaPanel) show up and can be managed.
 pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
+    // Someone is changing the list right now: report, but do not save.
+    let own = EDIT.try_lock().ok();
     let h = hosting(state)?;
     let mut sites = read_meta(state)?;
     let dir = Path::new(&h.vhost_dir);
@@ -256,7 +276,7 @@ pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
     if sites.len() != before {
         changed = true;
     }
-    if changed {
+    if changed && own.is_some() {
         write_meta(state, &sites)?;
     }
     Ok(sites)
@@ -783,6 +803,7 @@ fn keep_private(state: &State, root: &str) -> Res<()> {
 }
 
 pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Res<Site> {
+    let _one = EDIT.lock().await;
     let h = hosting(state)?;
     site.name = norm_domain(&site.name);
     site.root = if site.root.trim().is_empty() {
@@ -791,18 +812,21 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
         site.root.trim().trim_end_matches('/').to_string()
     };
     validate_site_input(&site)?;
+    site_folder(state, &site.root)?;
     keep_private(state, &site.root)?;
     if find_site(state, &site.name)?.is_some() {
         return Err(AppError::bad("a site with this domain already exists"));
     }
     free_domains(state, &[vec![&site.name], site.aliases.iter().collect()].concat(), &site.name)?;
     if create_root {
+        let fresh = !Path::new(&site.root).exists();
         tokio::fs::create_dir_all(&site.root).await?;
-        // Give web user ownership when possible so PHP/FTP can write.
-        let _ = crate::model::cmd::run("chown", &["-R", &format!("{}:{}", h.web_user, h.web_user), &site.root], T).await;
-        let index = Path::new(&site.root).join("index.html");
-        if !index.exists() {
-            let _ = tokio::fs::write(&index, crate::model::pages::html(state, "welcome", &site.name, "")).await;
+        if fresh {
+            // A folder that was already there keeps its content and owner.
+            let page = crate::model::pages::html(state, "welcome", &site.name, "");
+            tokio::fs::write(Path::new(&site.root).join("index.html"), page).await?;
+            // Give web user ownership when possible so PHP/FTP can write.
+            let _ = crate::model::cmd::run("chown", &["-R", "-h", "--", &format!("{}:{}", h.web_user, h.web_user), &site.root], T).await;
         }
     }
     site.created_at = crate::model::db::now();
@@ -820,6 +844,7 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
 }
 
 pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Site> {
+    let _one = EDIT.lock().await;
     let name = norm_domain(name);
     crate::model::access::require(state, "site", &name)?;
     let mut sites = read_meta(state)?;
@@ -843,6 +868,9 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
         updated.proxy_target = existing.proxy_target.clone();
     }
     validate_site_input(&updated)?;
+    if updated.root != existing.root {
+        site_folder(state, &updated.root)?;
+    }
     keep_private(state, &updated.root)?;
     free_domains(state, &updated.aliases.iter().filter(|a| !existing.aliases.contains(a)).collect::<Vec<_>>(), &name)?;
     updated.managed = existing.managed;
@@ -864,6 +892,7 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
 }
 
 pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<Value> {
+    let _one = EDIT.lock().await;
     let name = norm_domain(name);
     crate::model::access::require(state, "site", &name)?;
     let h = hosting(state)?;
@@ -958,6 +987,7 @@ pub async fn write_content_checked(state: &State, path: &Path, content: &str) ->
 /// switched to a 503 state page; the original configuration is kept for
 /// imported sites so reactivation restores it exactly.
 pub async fn set_state(state: &State, name: &str, new_state: &str, message: &str) -> Res<Site> {
+    let _one = EDIT.lock().await;
     let name = norm_domain(name);
     crate::model::access::require(state, "site", &name)?;
     if !valid_state(new_state) {
@@ -1010,6 +1040,7 @@ pub async fn set_state(state: &State, name: &str, new_state: &str, message: &str
 /// vhost; imported sites get just the `server_name` lines rewritten so their
 /// custom configuration is preserved.
 pub async fn set_aliases(state: &State, name: &str, aliases: Vec<String>) -> Res<Site> {
+    let _one = EDIT.lock().await;
     let name = norm_domain(name);
     let h = hosting(state)?;
     let mut clean: Vec<String> = Vec::new();

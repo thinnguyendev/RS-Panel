@@ -20,7 +20,7 @@ export default function Logs() {
   return (
     <section className="panel fill-panel">
       <div style={{ padding: 'var(--md-sys-measurement-space-50) var(--pad) var(--md-sys-measurement-space-100)', borderBlockEnd: 'var(--hairline)' }}>
-        <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', alignItems: 'end' }}>
+        <div className="form-grid log-tools">
           <div className="field"><div className="field-box"><label htmlFor="log-src">Source</label>
             <select id="log-src" value={source} onChange={(e) => setSource(e.target.value)}>
               {!src.data && <option value={source}>{source}</option>}

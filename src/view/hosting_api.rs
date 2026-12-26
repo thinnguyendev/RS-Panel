@@ -1,7 +1,7 @@
 //! HTTP handlers for the hosting features (sites, SSL, services, databases,
 //! cron, firewall, FTP).
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
@@ -11,6 +11,7 @@ use crate::view::http::AuthUser;
 use crate::model::config::State as SharedState;
 use crate::model::err::{AppError, Res};
 use crate::model::hosting::{self, Site};
+use crate::model::{cloudflare, files, firewall, shield};
 
 fn hosting_required(state: &SharedState) -> Res<()> {
     if state.cfg.hosting.is_some() {
@@ -54,6 +55,11 @@ pub struct SiteReq {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub extra: String,
+    /// Create address records at Cloudflare for names that have none.
+    #[serde(default)]
+    pub dns: bool,
+    #[serde(default)]
+    pub dns_proxied: bool,
 }
 
 fn default_kind() -> String {
@@ -103,6 +109,7 @@ pub async fn list_sites(
     let sites = hosting::list_sites(&state).await?;
     let owners = state.db.owners("site")?;
     let names: std::collections::HashMap<i64, String> = state.db.accounts()?.into_iter().map(|a| (a.id, a.username)).collect();
+    let fs = files::Fs::for_request(&state)?;
     let items: Vec<Value> = sites
         .iter()
         .map(|s| {
@@ -110,6 +117,7 @@ pub async fn list_sites(
             if let Value::Object(ref mut m) = v {
                 m.insert("status".into(), hosting::site_status(&state, s));
                 m.insert("root_exists".into(), json!(hosting::root_exists(s)));
+                m.insert("folder".into(), json!(files::folder_of(&fs, &s.name, &s.root)));
                 m.insert("owner".into(), json!(owners.get(&s.name).and_then(|o| names.get(&o.0))));
             }
             v
@@ -126,11 +134,24 @@ pub async fn create_site(
 ) -> Res<Json<Value>> {
     hosting_required(&state)?;
     let name = req.name.trim().to_lowercase();
+    let (dns, proxied) = (req.dns, req.dns_proxied);
     let site = req.into_site();
     let created = hosting::create_site(&state, Site { name: name.clone(), ..site }, q.create_root).await?;
     hosting::nginx_reload(&state).await?;
     state.db.audit(&user.username, "site_create", &name)?;
-    Ok(Json(json!({ "site": created, "status": hosting::site_status(&state, &created) })))
+    // The website exists now; trouble with DNS is reported, not fatal.
+    let dns = if dns { records_for(&state, &user.username, &created.name, &created.aliases, proxied).await? } else { vec![] };
+    Ok(Json(json!({ "site": created, "status": hosting::site_status(&state, &created), "dns": dns })))
+}
+
+pub async fn records_for(state: &SharedState, user: &str, name: &str, aliases: &[String], proxied: bool) -> Res<Vec<Value>> {
+    let names: Vec<String> = std::iter::once(name.to_string()).chain(aliases.iter().cloned()).filter(|n| n.parse::<std::net::IpAddr>().is_err()).collect();
+    let out = cloudflare::add_missing(state, &names, proxied).await;
+    let made: Vec<&str> = out.iter().filter(|r| r["result"] == "created").filter_map(|r| r["name"].as_str()).collect();
+    if !made.is_empty() {
+        state.db.audit(user, "cloudflare_record", &format!("created {}", made.join(", ")))?;
+    }
+    Ok(out)
 }
 
 pub async fn update_site(
@@ -569,56 +590,43 @@ pub async fn delete_cron(
 
 // ---------------- firewall ----------------
 
-pub async fn firewall_status(
-    State(state): State<SharedState>,
-    _user: AuthUser,
-) -> Res<Json<Value>> {
-    Ok(Json(crate::model::firewall::status(&state).await?))
+fn caller(state: &SharedState, headers: &axum::http::HeaderMap, addr: std::net::SocketAddr) -> Option<std::net::IpAddr> {
+    crate::view::http::client_ip(headers, Some(addr.ip()), state.cfg.trust_proxy).parse().ok()
 }
 
-#[derive(Deserialize)]
-pub struct FirewallRuleReq {
-    pub port: String,
-    #[serde(default)]
-    pub protocol: String,
-    #[serde(default = "default_fw_action")]
-    pub action: String,
-    #[serde(default)]
-    pub from: String,
-    #[serde(default)]
-    pub comment: String,
-}
-fn default_fw_action() -> String {
-    "allow".into()
+pub async fn firewall_status(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
+    Ok(Json(firewall::status(&state).await?))
 }
 
-pub async fn firewall_add_rule(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<FirewallRuleReq>,
-) -> Res<Json<Value>> {
-    let r = crate::model::firewall::add_rule(
-        &state,
-        crate::model::firewall::RuleReq {
-            port: req.port,
-            protocol: req.protocol,
-            action: req.action,
-            from: req.from,
-            comment: req.comment,
-        },
-    )
-    .await?;
-    state.db.audit(&user.username, "firewall_add", "rule")?;
+pub async fn firewall_add_rule(State(state): State<SharedState>, user: AuthUser, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: axum::http::HeaderMap, Json(req): Json<firewall::RuleReq>) -> Res<Json<Value>> {
+    let r = firewall::add_rule(&req, caller(&state, &headers, addr)).await?;
+    let or = |s: &str, d: &str| if s.trim().is_empty() { d.to_string() } else { s.trim().to_string() };
+    state.db.audit(&user.username, "firewall_add", &format!("{} {} port {} from {} to {}", or(&req.action, "allow"), or(&req.direction, "in"), or(&req.port, "any"), or(&req.from, "any"), or(&req.to, "any")))?;
     Ok(Json(r))
 }
 
-pub async fn firewall_delete_rule(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Path(number): Path<i64>,
-) -> Res<Json<Value>> {
-    let r = crate::model::firewall::delete_rule(&state, number).await?;
-    state.db.audit(&user.username, "firewall_delete", &number.to_string())?;
+#[derive(Deserialize)]
+pub struct FirewallBlockReq {
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub comment: String,
+}
+pub async fn firewall_block(State(state): State<SharedState>, user: AuthUser, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: axum::http::HeaderMap, Json(req): Json<FirewallBlockReq>) -> Res<Json<Value>> {
+    let r = firewall::block(&req.addresses, &req.comment, caller(&state, &headers, addr)).await?;
+    state.db.audit(&user.username, "firewall_block", &req.addresses.join(", "))?;
+    Ok(Json(r))
+}
+
+pub async fn firewall_delete_rule(State(state): State<SharedState>, user: AuthUser, Path(number): Path<i64>, Json(expect): Json<Value>) -> Res<Json<Value>> {
+    let r = firewall::delete_rule(number, &expect).await?;
+    let t = |k: &str| expect[k].as_str().unwrap_or("").to_string();
+    state.db.audit(&user.username, "firewall_delete", &format!("{} {} from {}", t("action"), t("to"), t("from")))?;
+    Ok(Json(r))
+}
+
+pub async fn firewall_policy(State(state): State<SharedState>, user: AuthUser, Json(req): Json<firewall::PolicyReq>) -> Res<Json<Value>> {
+    let r = firewall::set_policy(&state, &req).await?;
+    state.db.audit(&user.username, "firewall_policy", &format!("incoming {}, outgoing {}, log {}", req.incoming, req.outgoing, req.logging))?;
     Ok(Json(r))
 }
 
@@ -627,14 +635,39 @@ pub struct FirewallToggleReq {
     pub enabled: bool,
 }
 
-pub async fn firewall_toggle(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<FirewallToggleReq>,
-) -> Res<Json<Value>> {
-    let r = crate::model::firewall::set_enabled(&state, req.enabled).await?;
+pub async fn firewall_toggle(State(state): State<SharedState>, user: AuthUser, Json(req): Json<FirewallToggleReq>) -> Res<Json<Value>> {
+    let r = firewall::set_enabled(&state, req.enabled).await?;
     state.db.audit(&user.username, "firewall_toggle", &req.enabled.to_string())?;
     Ok(Json(r))
+}
+
+pub async fn shield_get(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
+    Ok(Json(shield::view(&state).await?))
+}
+
+pub async fn shield_put(State(state): State<SharedState>, user: AuthUser, Json(req): Json<shield::Shield>) -> Res<Json<Value>> {
+    let text = serde_json::to_string(&req).unwrap_or_default();
+    shield::save(&state, req).await?;
+    state.db.audit(&user.username, "attack_protection", &text)?;
+    Ok(Json(shield::view(&state).await?))
+}
+
+/// The two programs the firewall pages need.
+pub async fn protect_install(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
+    let (title, pkgs) = match name.as_str() {
+        "ufw" => ("Install UFW", "ufw"),
+        "fail2ban" => ("Install Fail2Ban", "fail2ban python3-systemd"),
+        _ => return Err(AppError::new(StatusCode::NOT_FOUND, "unknown package")),
+    };
+    // Without a classic log file the stock SSH jail stops the whole service.
+    let after = if name == "fail2ban" { "[ -e /var/log/auth.log ] || { printf '[sshd]\nbackend = systemd\n' > /etc/fail2ban/jail.d/rspanel-systemd.local; systemctl restart fail2ban; }\nsystemctl is-active fail2ban\n" } else { "" };
+    let job = crate::model::jobs::start(&state, "software", title, &user.username, &format!("set -eu\nexport DEBIAN_FRONTEND=noninteractive\napt-get update\napt-get install -y {pkgs}\n{after}")).await?;
+    state.db.audit(&user.username, "software_install", pkgs)?;
+    Ok(Json(json!({ "job": job })))
+}
+
+pub async fn sites_traffic(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
+    Ok(Json(crate::model::traffic::overview(&state).await?))
 }
 
 // ---------------- FTP ----------------
@@ -728,6 +761,7 @@ pub async fn site_detail(
         "site": site,
         "status": hosting::site_status(&state, &site),
         "root_exists": hosting::root_exists(&site),
+        "folder": files::folder_of(&files::Fs::for_request(&state)?, &site.name, &site.root),
         "vhost": {
             "path": vhost,
             "exists": meta.is_some(),

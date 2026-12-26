@@ -45,7 +45,7 @@ fn define(text: &str, key: &str) -> Option<String> {
     })
 }
 
-fn core_version(root: &str) -> Option<String> {
+pub fn core_version(root: &str) -> Option<String> {
     php_var(&std::fs::read_to_string(format!("{root}/wp-includes/version.php")).ok()?, "$wp_version")
 }
 
@@ -114,6 +114,11 @@ pub struct CreateReq {
     pub email: String,
     #[serde(default)]
     pub ssl: bool,
+    /// Create missing address records at Cloudflare first.
+    #[serde(default)]
+    pub dns: bool,
+    #[serde(default)]
+    pub dns_proxied: bool,
 }
 
 fn random(n: usize) -> String {
@@ -194,6 +199,11 @@ pub async fn create(state: &State, admin: &str, r: &CreateReq) -> Res<Value> {
             return Err(e);
         }
     };
+    let dns = if r.dns { crate::view::hosting_api::records_for(state, admin, &site.name, &site.aliases, r.dns_proxied).await? } else { vec![] };
+    if r.ssl && dns.iter().any(|d| d["result"] == "created") {
+        // The name servers need a moment before the certificate check can pass.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     // Without a certificate visitors would only see a warning, so fall back to HTTP.
     let mut warning = None;
     if r.ssl {
@@ -233,7 +243,7 @@ pub async fn create(state: &State, admin: &str, r: &CreateReq) -> Res<Value> {
         msg = sq(&format!("WordPress is ready: {url}/wp-admin/")),
     );
     let job = jobs::start(state, "wordpress", &format!("Install WordPress on {domain}"), admin, &script).await?;
-    Ok(json!({ "job": job, "site": domain, "url": url, "warning": warning }))
+    Ok(json!({ "job": job, "site": domain, "url": url, "warning": warning, "dns": dns }))
 }
 
 async fn drop_database(state: &State, db: &str) {

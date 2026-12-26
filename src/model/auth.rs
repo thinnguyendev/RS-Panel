@@ -69,6 +69,10 @@ impl SessionStore {
 
     /// Drop every session belonging to a user (used when the account is
     /// deleted or renamed, so old tokens cannot keep acting as them).
+    pub fn revoke_others(&self, user_id: i64, keep: Option<&str>) {
+        self.inner.lock().unwrap().retain(|t, s| s.user_id != user_id || Some(t.as_str()) == keep);
+    }
+
     pub fn revoke_user(&self, user_id: i64) {
         self.inner.lock().unwrap().retain(|_, s| s.user_id != user_id);
     }
@@ -90,6 +94,13 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
             .is_ok(),
         Err(_) => false,
     }
+}
+
+/// Spend the time of a password check when there is no account to check.
+pub fn verify_nothing(password: &str) {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hash = HASH.get_or_init(|| hash_password("no such account").unwrap_or_default());
+    let _ = verify_password(password, hash);
 }
 
 /// Shared username rules: 3-32 characters, letters/digits plus `_ . -`.

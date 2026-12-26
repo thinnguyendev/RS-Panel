@@ -10,6 +10,7 @@ library_add light_mode link lock logout lock_open mail manage_accounts memory me
 person play_arrow policy power_settings_new publish radar refresh restart_alt schedule search security send settings settings_backup_restore shield sort speed
 star stop storage swap_horiz sync system_update_alt task_alt terminal tune unarchive undo upload verified_user visibility visibility_off warning web work wrap_text
 install_desktop done_all mark_email_read package_2
+link_2 travel_explore bug_report
 fingerprint hard_drive receipt_long admin_panel_settings radio_button_unchecked monitor_heart cleaning_services north_east south_west contrast
 `.trim().split(/\s+/);
 const filled = 'home web database folder terminal menu shield deployed_code settings'.split(' ');

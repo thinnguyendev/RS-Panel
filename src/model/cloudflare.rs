@@ -153,9 +153,10 @@ pub struct ZoneRow {
 
 /// All zones the token can read.
 pub async fn zones(state: &State) -> Res<Value> {
-    let result = call(state, reqwest::Method::GET, "/zones?per_page=50", None).await?;
     let mut rows = Vec::new();
-    if let Some(arr) = result.as_array() {
+    for page in 1..=40 {
+        let result = call(state, reqwest::Method::GET, &format!("/zones?per_page=50&page={page}"), None).await?;
+        let Some(arr) = result.as_array() else { break };
         for z in arr {
             rows.push(ZoneRow {
                 id: z["id"].as_str().unwrap_or("").to_string(),
@@ -169,8 +170,78 @@ pub async fn zones(state: &State) -> Res<Value> {
                 account: z["account"]["name"].as_str().unwrap_or("").to_string(),
             });
         }
+        if arr.len() < 50 {
+            break;
+        }
     }
     Ok(json!(rows))
+}
+
+/// The zone a name belongs to. Of "example.com" and "shop.example.com" the
+/// longer one is responsible for "www.shop.example.com".
+fn zone_of<'a>(zones: &'a [Value], domain: &str) -> Option<&'a Value> {
+    let inside = |z: &str| !z.is_empty() && (domain == z || domain.strip_suffix(z).is_some_and(|d| d.ends_with('.')));
+    zones.iter().filter(|z| z["name"].as_str().is_some_and(inside)).max_by_key(|z| z["name"].as_str().map_or(0, str::len))
+}
+
+/// Public IPv4 address of this server: from the configuration, from its own
+/// network card, or behind NAT as Cloudflare sees it.
+pub async fn public_ip(state: &State) -> Option<std::net::Ipv4Addr> {
+    static FOUND: std::sync::Mutex<Option<std::net::Ipv4Addr>> = std::sync::Mutex::new(None);
+    if let Some(std::net::IpAddr::V4(ip)) = state.cfg.public_ip() {
+        return Some(ip);
+    }
+    if let Some(ip) = *FOUND.lock().unwrap() {
+        return Some(ip);
+    }
+    let card = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| { s.connect("1.1.1.1:53")?; s.local_addr() }).ok();
+    let ip = match card.map(|a| a.ip()) {
+        Some(std::net::IpAddr::V4(ip)) if crate::model::net::is_public(ip.into()) => ip,
+        _ => {
+            let c = reqwest::Client::builder().no_proxy().local_address(std::net::IpAddr::from([0, 0, 0, 0])).timeout(Duration::from_secs(10)).build().ok()?;
+            let text = c.get("https://www.cloudflare.com/cdn-cgi/trace").send().await.ok()?.text().await.ok()?;
+            text.lines().find_map(|l| l.strip_prefix("ip="))?.parse().ok()?
+        }
+    };
+    *FOUND.lock().unwrap() = Some(ip);
+    Some(ip)
+}
+
+/// Create the address records that are missing. A name that already has one is
+/// left alone, wherever it points. Says for each name what happened.
+pub async fn add_missing(state: &State, names: &[String], proxied: bool) -> Vec<Value> {
+    let say = |n: &str, result: &str, detail: String| json!({ "name": n, "result": result, "detail": detail });
+    let all = |why: String| names.iter().map(|n| say(n, "error", why.clone())).collect::<Vec<_>>();
+    let zones = match zones(state).await {
+        Ok(z) => z.as_array().cloned().unwrap_or_default(),
+        Err(e) => return all(e.msg),
+    };
+    let Some(ip) = public_ip(state).await.map(|i| i.to_string()) else {
+        return all("the public address of this server is not known; set public_ip in the panel configuration".into());
+    };
+    let mut out = Vec::new();
+    for n in names {
+        let Some(z) = zone_of(&zones, n.trim_start_matches("*.")) else {
+            out.push(say(n, "no_zone", "this domain is not in the connected Cloudflare account".into()));
+            continue;
+        };
+        let (zone_id, zone_name) = (z["id"].as_str().unwrap_or(""), z["name"].as_str().unwrap_or(""));
+        let r = async {
+            let have = records(state, zone_id, None, Some(n)).await?;
+            let old = have["records"].as_array().into_iter().flatten().find(|r| matches!(r["type"].as_str(), Some("A" | "AAAA" | "CNAME")) && r["name"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(n)));
+            if let Some(r) = old {
+                let to = r["content"].as_str().unwrap_or("");
+                return Ok(say(n, "exists", if to == ip { "already points to this server".into() } else { format!("already exists and points to {to}") }));
+            }
+            create_record(state, RecordReq {
+                zone_id: zone_id.into(), zone_name: zone_name.into(), r#type: "A".into(), name: n.clone(), content: ip.clone(),
+                ttl: Some(1), proxied: Some(proxied), priority: None, comment: Some("Created by RS Panel".into()),
+            }).await?;
+            Ok::<_, AppError>(say(n, "created", format!("points to {ip}")))
+        }.await;
+        out.push(r.unwrap_or_else(|e| say(n, "error", e.msg)));
+    }
+    out
 }
 
 fn valid_zone_id(id: &str) -> bool {
@@ -222,7 +293,7 @@ pub async fn records(state: &State, zone_id: &str, kind: Option<&str>, name: Opt
     if let Some(n) = name.filter(|n| !n.is_empty()) {
         let n: String = n
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*'))
             .collect();
         if n.is_empty() {
             return Err(AppError::bad("invalid name filter"));
@@ -370,15 +441,12 @@ pub async fn sites(state: &State) -> Res<Value> {
     let names: Vec<String> = sites.iter().map(|s| s.name.clone()).collect();
     let zones_v = zones(state).await.unwrap_or(Value::Array(vec![]));
     let zone_list = zones_v.as_array().cloned().unwrap_or_default();
-    let public_ip = state.cfg.public_ip.as_deref().map(str::to_string);
+    let public_ip = public_ip(state).await.map(|i| i.to_string());
 
     // Cache record lists per zone to avoid N+1 API calls for aliases.
     let mut out = Vec::new();
     for name in names {
-        let zone = zone_list.iter().find(|z| {
-            let zn = z["name"].as_str().unwrap_or("");
-            name == zn || name.ends_with(&format!(".{zn}"))
-        });
+        let zone = zone_of(&zone_list, &name);
         let mut row = json!({
             "site": name,
             "zone": zone.map(|z| z["name"].clone()),
@@ -415,18 +483,13 @@ pub async fn ensure_site_record(state: &State, domain: &str) -> Res<Value> {
     {
         return Err(AppError::bad("invalid domain"));
     }
-    let Some(public_ip) = state.cfg.public_ip.as_deref() else {
-        return Err(AppError::bad("set public_ip in the panel config first"));
+    let Some(public_ip) = public_ip(state).await else {
+        return Err(AppError::bad("the public address of this server is not known; set public_ip in the panel configuration"));
     };
     let zones_v = zones(state).await?;
     let z = zones_v
         .as_array()
-        .and_then(|a| {
-            a.iter().find(|z| {
-                let zn = z["name"].as_str().unwrap_or("");
-                domain == zn || domain.ends_with(&format!(".{zn}"))
-            })
-        })
+        .and_then(|a| zone_of(a, &domain))
         .cloned()
         .ok_or_else(|| AppError::bad(format!("no Cloudflare zone contains {domain}")))?;
     let zone_id = z["id"].as_str().unwrap_or("").to_string();
@@ -497,6 +560,15 @@ mod tests {
         assert!(valid_type("TXT"));
         assert!(!valid_type("AXFR"));
         assert!(!valid_type(""));
+    }
+
+    #[test]
+    fn longest_zone_wins() {
+        let z = [json!({ "name": "example.com" }), json!({ "name": "shop.example.com" }), json!({ "name": "" })];
+        let of = |d: &str| zone_of(&z, d).map(|z| z["name"].as_str().unwrap().to_string());
+        assert_eq!(of("www.shop.example.com").as_deref(), Some("shop.example.com"));
+        assert_eq!(of("example.com").as_deref(), Some("example.com"));
+        assert_eq!(of("notexample.com"), None);
     }
 
     #[test]

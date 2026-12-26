@@ -238,9 +238,9 @@
   --md-sys-typescale-label-small-tracking: 0.5px;
 
   /* --- Motion Physics: Standard Scheme (Default — Minimal Overshoot) --- */
-  --md-sys-motion-spatial-fast: 350ms cubic-bezier(0.27, 1.06, 0.18, 1.00);
-  --md-sys-motion-spatial-default: 500ms cubic-bezier(0.27, 1.06, 0.18, 1.00);
-  --md-sys-motion-spatial-slow: 750ms cubic-bezier(0.27, 1.06, 0.18, 1.00);
+  --md-sys-motion-spatial-fast: 350ms cubic-bezier(0.27, 1.00, 0.18, 1.00);
+  --md-sys-motion-spatial-default: 500ms cubic-bezier(0.27, 1.00, 0.18, 1.00);
+  --md-sys-motion-spatial-slow: 750ms cubic-bezier(0.27, 1.00, 0.18, 1.00);
 
   --md-sys-motion-effects-fast: 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00);
   --md-sys-motion-effects-default: 200ms cubic-bezier(0.34, 0.80, 0.34, 1.00);

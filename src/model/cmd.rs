@@ -76,6 +76,10 @@ pub async fn run_input(
     run_full(std::path::Path::new("."), program, args, &[], Some(input), timeout).await
 }
 
+pub async fn run_env_input(program: &str, args: &[&str], env: &[(&str, &str)], input: &str, timeout: Duration) -> Res<CmdOut> {
+    run_full(std::path::Path::new("."), program, args, env, Some(input), timeout).await
+}
+
 async fn run_full(
     dir: &std::path::Path,
     program: &str,

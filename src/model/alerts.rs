@@ -237,16 +237,27 @@ async fn evaluate(state: &State, cfg: &AlertSettings) -> Vec<Finding> {
     }
 
     // --- firewall off (security regression) ---
-    if let Ok(fw) = crate::model::firewall::status(state).await {
-        if fw["available"] == true && fw["active"] != true {
-            out.push(Finding {
-                key: "firewall".into(),
-                severity: "critical",
-                title: "Firewall disabled".into(),
-                detail: "UFW is installed but not active".into(),
-            });
-        }
+    if let (true, false) = crate::model::firewall::active().await {
+        out.push(Finding {
+            key: "firewall".into(),
+            severity: "critical",
+            title: "Firewall disabled".into(),
+            detail: "UFW is installed but not active".into(),
+        });
     }
+
+    // --- sign-in attack on the panel ---
+    if state.sessions.guard.under_attack() {
+        out.push(Finding {
+            key: "panel-bruteforce".into(),
+            severity: "warning",
+            title: "Many failed sign-ins to the panel".into(),
+            detail: "At least 40 failures within 10 minutes. A captcha is asked for until it is quiet again.".into(),
+        });
+    }
+
+    // --- known vulnerabilities ---
+    out.extend(crate::model::cve::alerts(state).into_iter().map(|(key, severity, title, detail)| Finding { key, severity, title, detail }));
 
     out
 }

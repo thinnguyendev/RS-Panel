@@ -120,9 +120,7 @@ export function Panel({ title, meta, actions, children, pad }: { title?: ReactNo
     <section className="panel">
       {(title || actions) && (
         <header className="panel-head">
-          <h2 className="clip">{title}</h2>
-          {meta && <span className="muted small clip">{meta}</span>}
-          <span className="grow" />
+          <div className="panel-title"><h2 className="clip">{title}</h2>{meta && <span className="muted small clip">{meta}</span>}</div>
           {actions}
         </header>
       )}
@@ -402,6 +400,8 @@ export interface Column<T> {
   /** Makes the column sortable. */
   sort?: (row: T) => string | number;
   end?: boolean;
+  /** Sort from high to low first, as right-aligned numbers do. */
+  desc?: boolean;
   /** Takes the free width and truncates. */
   grow?: boolean;
   /** Leave out of the stacked card on small screens. */
@@ -452,7 +452,7 @@ export function Table<T>({ rows, columns, id, actions, empty, onOpen, filter, so
             {columns.map((c, i) => (
               <th key={c.head || i} className={cx(c.end && 'end', c.grow && 'wide')} aria-sort={sort?.[0] === i ? (sort[1] > 0 ? 'ascending' : 'descending') : undefined}>
                 {c.sort ? (
-                  <button type="button" onClick={() => setSort(sort?.[0] === i ? [i, sort[1] === 1 ? -1 : 1] : [i, c.end ? -1 : 1])}>
+                  <button type="button" onClick={() => setSort(sort?.[0] === i ? [i, sort[1] === 1 ? -1 : 1] : [i, c.end || c.desc ? -1 : 1])}>
                     {c.head}<Icon name={sort?.[0] === i && sort[1] < 0 ? 'arrow_downward' : 'arrow_upward'} size={14} />
                   </button>
                 ) : c.head}

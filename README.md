@@ -14,12 +14,14 @@ config file, one systemd unit, and a secret entrance that only you know.
 
 | Area | What RS Panel gives you |
 |---|---|
-| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. Traffic per site from its access log (requests, visitors, bandwidth, errors, top pages, addresses and referrers over 24 h, 7 or 30 days), and file backup and restore. |
+| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. Traffic per site from its access log (requests, visitors, bandwidth, errors, top pages, addresses and referrers over 24 h, 7 or 30 days), and file backup and restore. The list shows requests of the last 24 hours, opens each folder in the file manager, and a new site can create its missing Cloudflare DNS records. |
 | **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
 | **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
 | **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. Table sizes, restore from a dump (the current data is dumped first), dump upload, and database users: list, change password, delete. |
 | **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. Edit, pause and resume jobs, or run one now and watch its output. |
-| **Firewall** | UFW status, add/delete rules (port or range, protocol, action, source IP/CIDR, comment), enable/disable — with a guard that always allows SSH before enabling. Deleting a rule removes its IPv6 twin too. |
+| **Firewall** | UFW rules for ports, ranges and lists, incoming or outgoing, by address, interface and protocol, with logging; block up to 100 addresses at once; default policy and log level. Turning it on first opens SSH (its real port), the panel, accounts and websites. You cannot block your own address, and ports that Docker opens past the firewall are pointed out. |
+| **Attack protection** | Fail2Ban jails for SSH, the panel's sign-in, website scanners, WordPress sign-ins and repeat offenders, with trusted addresses and longer bans each time; request and connection limits per visitor in Nginx; real visitor addresses behind Cloudflare; kernel settings against connection floods. Jails you made yourself are left alone. |
+| **Vulnerabilities** | Compares installed software (Nginx, PHP, databases, OpenSSL, OpenSSH, Docker, Node.js, WordPress and more) with public CVE data twice a day and warns about new ones, first of all those already used in attacks. |
 | **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
 | **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. Images, volumes and networks with who uses them: pull, delete and remove unused. |
 | **Mail** | Local MTA (sendmail/postfix) status, start/stop/reload, queue view and flush, local aliases and hostnames (edited through a privileged helper because `/etc` is read-only for the panel service), mail log tail and a test-send form. |
@@ -29,7 +31,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Accounts & backups** | Schedule daily, weekly or monthly backups of website files, databases and the panel, up to 24 times a day, keep a set number of copies, and send them to **Google Drive** (your own Google app, folder names from a template, separate retention, optionally without a local copy) or off-site with rclone; a failed run raises an alert. Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
 | **Sub accounts** | Accounts for people who should manage only their own websites, files, databases, FTP logins, containers and backups. 17 permissions, limits, their own port (which serves nothing of the administrators' panel) and an optional domain with certificate. Administrators hand websites, databases, Compose apps, containers and FTP logins to an account and back. Whether administrators can see into an account is chosen when it is created and cannot be changed later. Suspending an account pauses its websites and FTP logins. |
 | **Visitor pages** | Pages for 403, 404, 500, 502, 503, 504, maintenance, suspended sites, new sites and unknown domains, with an editor and preview. |
-| **Files & terminal** | Sandboxed file manager with breadcrumbs, drag-and-drop upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
+| **Files & terminal** | Sandboxed file manager with breadcrumbs, drag-and-drop upload, download from a URL, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
 | **Monitoring** | CPU, load, RAM/swap, disks, network and processes (with owner, command line, stop and force stop) with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
 | **System** | Ubuntu/Debian package updates (all, security only or one), automatic security updates, hostname, time zone, swap file, restart and shut down (typed confirmation), a disk usage browser and clean-up of caches, old logs and unused packages. |
 | **Logs** | One viewer for the journal, every service and the files under `/var/log`, with search, level filter and follow. |
@@ -132,7 +134,42 @@ The hosting features only activate when a `[hosting]` section is configured
 
 ## Install on a server
 
+On a VPS with Ubuntu 22.04+ or Debian 12+ (x86_64 or arm64):
+
 ```bash
+curl -fsSL https://raw.githubusercontent.com/thinnguyendev/RS-Panel/main/install.sh | sudo bash
+```
+
+The script asks what the server should do and shows the address and account at
+the end. It
+
+1. checks the system, downloads the release from GitHub and verifies its SHA-256;
+2. installs Nginx, PHP-FPM, MariaDB and acme.sh, and Docker if you want it (each
+   can be left out; on a server with aaPanel its stack is used instead);
+3. writes the configuration with a random secret entrance, and an HTTPS address
+   for the panel: your domain with a Let's Encrypt certificate, or the IP
+   address with a certificate of its own;
+4. turns on UFW with SSH, websites and the panel open, and Fail2Ban;
+5. creates your administrator before the panel can be reached from outside.
+
+```bash
+# without questions
+curl -fsSL https://raw.githubusercontent.com/thinnguyendev/RS-Panel/main/install.sh \
+  | sudo RSPANEL_PASSWORD='a long password' bash -s -- --yes --domain panel.example.com --email you@example.com
+
+sudo bash install.sh update              # newest release; returns to the old one if it does not start
+sudo bash install.sh uninstall           # keeps settings, websites and databases
+sudo bash install.sh uninstall --purge   # also removes the panel's settings and backups
+sudo bash install.sh --help              # every option
+```
+
+The output of the commands is kept in `/var/log/rspanel-install.log`, the
+version replaced by an update in `/var/backups`.
+
+### From source
+
+```bash
+cargo build --release
 sudo ./deploy/install.sh            # binary, web assets, systemd unit, example config
 sudo nano /etc/rspanel/rspanel.toml # entrance, hosting paths, mysql credentials
 sudo systemctl enable --now rspanel
@@ -211,6 +248,8 @@ rspanel user create NAME          # create an extra account
 rspanel user rename OLD NEW       # rename an account
 rspanel totp disable [USER]       # emergency 2FA recovery
 rspanel captcha show|off          # captcha recovery, works on a running panel
+rspanel protect on|off            # Fail2Ban for SSH, the panel and repeat offenders
+rspanel default-page on|off       # neutral answer for domains without a website
 
 rspanel entrance show             # print the current secret entrance + URL
 rspanel entrance set PATH         # set a specific entrance
@@ -266,7 +305,9 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Services: `GET /api/services`, `GET /api/services/{name}/status`, `POST /api/services/{name}/action/{start|stop|restart|enable|disable}`
 - Databases: `GET /api/databases`, `POST /api/databases/mysql|postgres`, `DELETE /api/databases/mysql|postgres/{name}`, `POST /api/databases/.../{name}/backup`, `GET /api/databases/backups`
 - Cron: `GET|POST /api/cron`, `DELETE /api/cron?line=...`
-- Firewall: `GET /api/firewall`, `POST /api/firewall/rules`, `DELETE /api/firewall/rules/{n}`, `POST /api/firewall/toggle`
+- Firewall: `GET /api/firewall`, `POST /api/firewall/rules`, `DELETE /api/firewall/rules/{n}` (body: the rule as shown), `POST /api/firewall/{toggle,block}`, `PUT /api/firewall/policy`
+- Attack protection: `GET|PUT /api/shield`, `POST /api/shield/install/{ufw,fail2ban}`; vulnerabilities: `GET|PUT /api/cve`, `POST /api/cve/scan`
+- Requests of every website: `GET /api/sites-traffic`; downloads to the server: `GET|POST /api/files/fetch`, `DELETE /api/files/fetch/{id}`
 - FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
 - Docker / apps / files / monitoring / domains (Caddy): see `src/main.rs`
 - WebSockets: `ws://host<entrance>/ws/metrics`, `ws://host<entrance>/ws/terminal`
@@ -294,6 +335,14 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   session. IPv6 is counted per /64. Counters live in memory, so a restart
   clears them. Behind a proxy, set `trust_proxy = true`, otherwise every visitor
   shares one address.
+- After 40 failed sign-ins in 10 minutes from any addresses, everyone gets a
+  captcha until it is quiet again. Failures are written to `<data_dir>/signin.log`
+  for Fail2Ban. A code from the authenticator app works once.
+- Downloads from a URL reach public addresses only; private networks and the
+  server itself are refused, also after redirects.
+- The vulnerability check sends names and versions of software to OSV.dev and the
+  NVD, nothing else. Turn it off under *Security → Vulnerabilities*. The kernel,
+  containers and software installed by hand are not covered.
 - Captcha: provider keys must pass a live test before they are saved. If the
   provider is unreachable, run `rspanel captcha off`. The provider's script loads
   only inside `captcha.html`, which has its own CSP; it runs on the panel's
@@ -467,6 +516,20 @@ every screen.
   `prefers-reduced-motion` turns it off.
 
 Screenshots in `docs/` use a demo host name and `example.com` sites.
+
+## Data sources
+
+Vulnerability data is fetched by each panel from public sources that allow it:
+
+- [OSV.dev](https://osv.dev) by Google, with the security data of
+  [Ubuntu](https://ubuntu.com/security/notices) (CC-BY-SA 4.0) and
+  [Debian](https://security-tracker.debian.org).
+- [National Vulnerability Database](https://nvd.nist.gov). This product uses the
+  NVD API but is not endorsed or certified by the NVD.
+- [Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+  by CISA (CC0 1.0). CISA does not endorse this product.
+
+Network ranges of Cloudflare come from [cloudflare.com/ips](https://www.cloudflare.com/ips/).
 
 ## License
 

@@ -433,7 +433,7 @@ pub async fn root_set(State(st): State<SharedState>, u: AuthUser, Json(r): Json<
 }
 
 /// Ask for the password again, counted like a sign-in.
-fn confirm(st: &SharedState, u: &AuthUser, password: &str) -> Res<()> {
+pub fn confirm(st: &SharedState, u: &AuthUser, password: &str) -> Res<()> {
     let (_, hash) = accounts::find(&st.db, &u.username)?;
     let key = format!("confirm:{}", u.id);
     let guard = &st.sessions.guard;

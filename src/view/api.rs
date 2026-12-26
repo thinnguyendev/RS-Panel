@@ -46,7 +46,7 @@ pub async fn auth_status(
     let guard = &state.sessions.guard;
     let ip = http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy);
     Ok(Json(json!({
-        "captcha": if authenticated { Value::Null } else { guard.captcha_json(&guard.policy(&state.db), &ip) },
+        "captcha": if authenticated { Value::Null } else { guard.captcha_json(&guard.sign_in_policy(&state.db), &ip) },
         "has_users": has_users,
         "authenticated": authenticated,
         "sub": account.is_some_and(|a| a.sub),
@@ -188,6 +188,7 @@ pub async fn protection_get(
     Json(json!({
         "policy": policy,
         "blocked": guard.blocked(),
+        "under_attack": guard.under_attack(),
         "your_address": http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy),
     }))
 }
@@ -280,9 +281,14 @@ pub struct PasswordReq {
 pub async fn change_password(
     State(state): State<SharedState>,
     user: AuthUser,
+    headers: HeaderMap,
     Json(req): Json<PasswordReq>,
 ) -> Res<Json<Value>> {
+    // Guesses count here too: a borrowed session must not reveal the password.
+    crate::view::accounts_api::confirm(&state, &user, &req.current)?;
     accounts::change_password(&state.db, &user.username, &req.current, &req.new)?;
+    // Whoever else is signed in to this account has to know the new password.
+    state.sessions.revoke_others(user.id, http::token_from_headers(&headers).as_deref());
     state.db.audit(&user.username, "password_changed", "")?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -860,7 +866,7 @@ pub async fn files_upload(State(state): State<SharedState>, user: AuthUser, mut 
                 to.finish().await?;
             }
             None => {
-                let mut f = tokio::fs::File::create(files::resolve(&fs, &rel)?.1).await?;
+                let mut f = tokio::fs::File::from_std(files::open_new(&files::resolve(&fs, &rel)?.1, false)?);
                 while let Some(chunk) = field.chunk().await.map_err(bad)? {
                     f.write_all(&chunk).await?;
                 }
@@ -871,6 +877,30 @@ pub async fn files_upload(State(state): State<SharedState>, user: AuthUser, mut 
     }
     state.db.audit(&user.username, "file_upload", &saved.join(", "))?;
     Ok(Json(json!({ "ok": true, "saved": saved })))
+}
+
+#[derive(Deserialize)]
+pub struct FetchReq {
+    pub url: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Download from an address on the internet into a folder.
+pub async fn files_fetch(State(state): State<SharedState>, user: AuthUser, Json(r): Json<FetchReq>) -> Res<Json<Value>> {
+    let out = crate::model::fetch::start(&state, &r.url, &r.path, &r.name).await?;
+    // Without the full address: it may contain a token.
+    state.db.audit(&user.username, "file_fetch", &format!("{} from {}", out["path"].as_str().unwrap_or(""), out["host"].as_str().unwrap_or("")))?;
+    Ok(Json(out))
+}
+pub async fn files_fetches(_user: AuthUser) -> Json<Value> {
+    Json(crate::model::fetch::list())
+}
+pub async fn files_fetch_stop(_user: AuthUser, Path(id): Path<u64>) -> Res<Json<Value>> {
+    crate::model::fetch::remove(id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------------- audit ----------------

@@ -93,13 +93,15 @@ pub fn session_cookie(value: &str, max_age: i64, secure: bool, path: &str) -> He
 }
 
 /// Compute the effective client IP, honoring X-Forwarded-For only when
-/// `trust_proxy` is enabled.
+/// `trust_proxy` is enabled and the connection comes from this server or a
+/// private network. A visitor who reaches the port directly could write
+/// anything into the header.
 ///
 /// Proxies append the address they saw to the end of the list, so only the
 /// last entry comes from our own proxy. Everything before it is supplied by the
 /// client and must never be used for rate limiting or the audit log.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> String {
-    if trust_proxy {
+    if trust_proxy && peer.is_none_or(|p| !crate::model::net::is_public(p)) {
         let last = headers
             .get_all("x-forwarded-for")
             .iter()
@@ -186,5 +188,7 @@ mod tests {
         assert_eq!(client_ip(&xff(&["1.2.3.4, junk"]), peer, true), "127.0.0.1");
         assert_eq!(client_ip(&xff(&["1.2.3.4"]), peer, false), "127.0.0.1");
         assert_eq!(client_ip(&HeaderMap::new(), None, true), "unknown");
+        // Not through the proxy: the header is the visitor's own invention.
+        assert_eq!(client_ip(&xff(&["1.2.3.4"]), Some("198.41.0.4".parse().unwrap()), true), "198.41.0.4");
     }
 }

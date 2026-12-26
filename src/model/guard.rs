@@ -29,6 +29,9 @@ const ANONYMOUS: u32 = 60;
 const CAPTCHA_TTL: Duration = Duration::from_secs(300);
 /// Upper bound for every in-memory table, so a flood cannot use up memory.
 const MAX_ENTRIES: usize = 10_000;
+/// This many failures within the window count as an attack.
+const ATTACK: u32 = 40;
+const ATTACK_WINDOW: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -132,6 +135,10 @@ pub struct Guard {
     failures: Mutex<HashMap<String, Failures>>,
     requests: Mutex<(Option<Instant>, HashMap<(String, bool), u32>)>,
     pictures: Mutex<HashMap<String, Picture>>,
+    /// When the latest failures happened, whatever address they came from.
+    recent: Mutex<std::collections::VecDeque<Instant>>,
+    /// Two-step codes that were already used, so nobody can replay one.
+    used: Mutex<HashMap<(i64, String), Instant>>,
     /// Address and user name that solved a captcha and still owe a 2FA code.
     passed: Mutex<HashMap<(String, String), Instant>>,
 }
@@ -155,6 +162,33 @@ fn minutes_left(until: Instant, now: Instant) -> u64 {
 }
 
 impl Guard {
+    /// Many failures in a few minutes, usually from many addresses that each
+    /// stay below the limit.
+    pub fn under_attack(&self) -> bool {
+        let r = self.recent.lock().unwrap();
+        r.len() >= ATTACK as usize && r.front().is_some_and(|t| t.elapsed() < ATTACK_WINDOW)
+    }
+
+    /// The policy for a sign-in now: during an attack the panel's own picture
+    /// is asked for even when the captcha is off.
+    pub fn sign_in_policy(&self, db: &Db) -> Policy {
+        let mut p = self.policy(db);
+        if self.under_attack() {
+            if p.captcha == Provider::Off {
+                p.captcha = Provider::Simple;
+            }
+            p.captcha_after = 0;
+        }
+        p
+    }
+
+    /// True the first time a two-step code is used by an account.
+    pub fn first_use(&self, user: i64, code: &str) -> bool {
+        let mut m = self.used.lock().unwrap();
+        m.retain(|_, t| t.elapsed() < Duration::from_secs(120));
+        m.insert((user, code.trim().to_string()), Instant::now()).is_none()
+    }
+
     pub fn policy(&self, db: &Db) -> Policy {
         let mut cached = self.policy.lock().unwrap();
         match &*cached {
@@ -202,6 +236,13 @@ impl Guard {
 
     /// The attempt counted by `begin` failed. True when this blocks the address.
     pub fn fail(&self, p: &Policy, ip: &str) -> bool {
+        {
+            let mut r = self.recent.lock().unwrap();
+            r.push_back(Instant::now());
+            while r.len() > ATTACK as usize {
+                r.pop_front();
+            }
+        }
         let mut map = self.failures.lock().unwrap();
         match map.get_mut(&bucket(ip)) {
             Some(f) if f.count >= p.max_failures && f.blocked_until.is_none() => {
@@ -316,6 +357,21 @@ impl Guard {
     }
 }
 
+/// One line per failed sign-in for Fail2Ban, which can then close the whole
+/// server to the address (see `shield.rs`).
+pub fn report(state: &State, ip: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(ip) = ip.parse::<IpAddr>() else { return };
+    let path = state.cfg.data_path("signin.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 * 1024 * 1024) {
+        let _ = std::fs::rename(&path, state.cfg.data_path("signin.log.1"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path) {
+        let _ = writeln!(f, "{} rspanel: failed sign-in from {}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"), ip.to_canonical());
+    }
+}
+
 /// Check a captcha answer with whoever issued it.
 pub async fn check_captcha(state: &State, p: &Policy, token: &str) -> Res<bool> {
     let token = token.trim();
@@ -408,6 +464,18 @@ mod tests {
         assert_eq!(g.blocked().len(), 1);
         assert!(g.clear("203.0.113.9"));
         assert!(g.begin(&p, "203.0.113.9").is_ok());
+    }
+
+    #[test]
+    fn spread_attacks_and_replayed_codes() {
+        let (g, p) = (Guard::default(), policy());
+        for i in 0..39 {
+            g.fail(&p, &format!("203.0.113.{i}"));
+        }
+        assert!(!g.under_attack());
+        g.fail(&p, "203.0.113.200");
+        assert!(g.under_attack());
+        assert!(g.first_use(1, "123456") && !g.first_use(1, " 123456") && g.first_use(2, "123456"));
     }
 
     #[test]

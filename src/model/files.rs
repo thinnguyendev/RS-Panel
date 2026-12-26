@@ -59,6 +59,19 @@ pub fn root(state: &State) -> String {
     state.cfg.files_root.clone()
 }
 
+/// Where a website's folder is in the file manager, when it can be opened there.
+pub fn folder_of(fs: &Fs, name: &str, root: &str) -> Option<String> {
+    if let Some(m) = &fs.mounts {
+        return m.iter().any(|(n, _)| n == name).then(|| name.to_string());
+    }
+    let dir = Path::new(root).canonicalize().ok().filter(|d| d.is_dir())?;
+    let base = fs.root.canonicalize().ok()?;
+    if fs.denied(&dir) {
+        return None;
+    }
+    dir.strip_prefix(base).ok().map(|p| p.to_string_lossy().to_string())
+}
+
 /// Join a user-supplied relative path to the configured root and guarantee the
 /// result stays inside it (defeats `..`, absolute paths and symlink escapes).
 /// Returns the folder that contains it all and the resolved path.
@@ -85,12 +98,14 @@ pub fn resolve(fs: &Fs, rel: &str) -> Res<(PathBuf, PathBuf)> {
     let root_canon = root.canonicalize().map_err(|e| AppError::bad(format!("files root: {e}")))?;
     let candidate = root_canon.join(trimmed);
     // For non-existent paths (create/upload), canonicalize the deepest existing parent.
-    let canon = if candidate.exists() {
+    // A link that points nowhere exists too: following it on write would create
+    // a file wherever it points.
+    let canon = if there(&candidate) {
         candidate.canonicalize()
     } else {
         let mut existing = candidate.clone();
         let mut suffix: Vec<std::ffi::OsString> = Vec::new();
-        while !existing.exists() {
+        while !there(&existing) {
             let Some(name) = existing.file_name() else {
                 break;
             };
@@ -99,7 +114,7 @@ pub fn resolve(fs: &Fs, rel: &str) -> Res<(PathBuf, PathBuf)> {
                 break;
             }
         }
-        let mut base = existing.canonicalize().unwrap_or(existing);
+        let mut base = existing.canonicalize().map_err(|e| AppError::bad(format!("path: {e}")))?;
         for part in suffix.into_iter().rev() {
             base.push(part);
         }
@@ -113,6 +128,22 @@ pub fn resolve(fs: &Fs, rel: &str) -> Res<(PathBuf, PathBuf)> {
         return Err(AppError::new(axum::http::StatusCode::FORBIDDEN, "this folder belongs to a private account"));
     }
     Ok((root_canon, canon))
+}
+
+/// Like [`resolve`], but a link stays the link itself instead of becoming what
+/// it points to: deleting or moving a link must not touch its target.
+pub fn resolve_entry(fs: &Fs, rel: &str) -> Res<(PathBuf, PathBuf)> {
+    let t = rel.trim_matches('/');
+    let (parent, name) = t.rsplit_once('/').unwrap_or(("", t));
+    if name.is_empty() || name == "." || name == ".." || (parent.is_empty() && fs.mounts.is_some()) {
+        return resolve(fs, rel);
+    }
+    let (root, dir) = resolve(fs, parent)?;
+    let path = dir.join(name);
+    if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Ok((root, path));
+    }
+    resolve(fs, rel)
 }
 
 /// Every file operation of the API. Sub accounts run it in a separate process
@@ -258,24 +289,21 @@ pub async fn write_file(fs: &Fs, rel: &str, data: &[u8], create_only: bool) -> R
     if path.is_dir() {
         return Err(AppError::bad("is a directory"));
     }
-    if create_only && path.exists() {
+    if create_only && there(&path) {
         return Err(AppError::bad("a file or folder with that name already exists"));
     }
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(&path, data).await?;
+    std::io::Write::write_all(&mut open_new(&path, create_only)?, data)?;
     Ok(())
 }
 
 pub async fn mkdir(fs: &Fs, rel: &str) -> Res<()> {
     let (_, path) = resolve(fs, rel)?;
-    tokio::fs::create_dir_all(&path).await?;
+    make_dirs(&path)?;
     Ok(())
 }
 
 pub async fn delete(fs: &Fs, rel: &str) -> Res<()> {
-    let (root, path) = resolve(fs, rel)?;
+    let (root, path) = resolve_entry(fs, rel)?;
     if path == root {
         return Err(AppError::bad("refusing to delete the root directory"));
     }
@@ -290,17 +318,17 @@ pub async fn delete(fs: &Fs, rel: &str) -> Res<()> {
 }
 
 pub async fn rename(fs: &Fs, rel: &str, to_rel: &str) -> Res<()> {
-    let (root, from) = resolve(fs, rel)?;
+    let (root, from) = resolve_entry(fs, rel)?;
     let (_, to) = resolve(fs, to_rel)?;
     if from == root || to == root {
         return Err(AppError::bad("cannot rename the root directory"));
     }
     fs.whole(&from)?;
-    if to.exists() {
+    if there(&to) {
         return Err(AppError::bad("destination already exists"));
     }
     if let Some(parent) = to.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        make_dirs(parent)?;
     }
     tokio::fs::rename(&from, &to).await?;
     Ok(())
@@ -325,7 +353,7 @@ pub async fn copy_path(fs: &Fs, from_rel: &str, to_rel: &str) -> Res<()> {
     let (_, from) = resolve(fs, from_rel)?;
     let (_, to) = resolve(fs, to_rel)?;
     fs.whole(&from)?;
-    if to.exists() {
+    if there(&to) {
         return Err(AppError::bad("destination already exists"));
     }
     if from.is_dir() && to.starts_with(&from) {
@@ -333,11 +361,19 @@ pub async fn copy_path(fs: &Fs, from_rel: &str, to_rel: &str) -> Res<()> {
     }
     if from.is_dir() {
         copy_dir(&from, &to).await?;
+        adopt(&to);
+        settle(&to, folder_owner(&to))?;
     } else {
+        use std::os::unix::fs::PermissionsExt;
         if let Some(parent) = to.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+            make_dirs(parent)?;
         }
         tokio::fs::copy(&from, &to).await?;
+        adopt(&to);
+        let mode = std::fs::metadata(&to)?.permissions().mode();
+        if mode & 0o6000 != 0 {
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode & 0o1777))?;
+        }
     }
     Ok(())
 }
@@ -460,6 +496,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn links_are_not_followed_when_changing_things() {
+        use std::os::unix::fs::symlink;
+        let (fs, dir) = temp_fs("links");
+        let root = dir.join("root");
+        // A link to a file that does not exist yet must not create it.
+        symlink(dir.join("outside.txt"), root.join("dangling")).unwrap();
+        assert!(write_file(&fs, "dangling", b"x", false).await.is_err());
+        assert!(mkdir(&fs, "dangling/a").await.is_err());
+        assert!(!dir.join("outside.txt").exists());
+        // Deleting or renaming a link leaves its target alone.
+        std::fs::create_dir(root.join("data")).unwrap();
+        std::fs::write(root.join("data/keep"), "1").unwrap();
+        symlink(root.join("data"), root.join("link")).unwrap();
+        rename(&fs, "link", "link2").await.unwrap();
+        delete(&fs, "link2").await.unwrap();
+        delete(&fs, "dangling").await.unwrap();
+        assert!(root.join("data/keep").exists() && !there(&root.join("link2")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn archives_cannot_run_commands_or_leave_the_folder() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let (fs, dir) = temp_fs("archives");
+        let root = dir.join("root");
+        // tar would run this name as an option.
+        let evil = "--checkpoint-action=exec=touch owned";
+        for n in ["--checkpoint=1", evil, "a.txt"] {
+            std::fs::write(root.join(n), "hello").unwrap();
+        }
+        std::fs::set_permissions(root.join("a.txt"), std::fs::Permissions::from_mode(0o4755)).unwrap();
+        archive(&fs, &["--checkpoint=1".into(), evil.into(), "a.txt".into()], "host:x.tar.gz").await.unwrap();
+        assert!(!root.join("owned").exists() && root.join("host:x.tar.gz").exists());
+        // A link waiting in the destination is replaced, not followed.
+        std::fs::create_dir(root.join("out")).unwrap();
+        std::fs::write(dir.join("target"), "safe").unwrap();
+        symlink(dir.join("target"), root.join("out/a.txt")).unwrap();
+        extract(&fs, "host:x.tar.gz", "out").await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("target")).unwrap(), "safe");
+        assert_eq!(std::fs::read_to_string(root.join("out/a.txt")).unwrap(), "hello");
+        assert_eq!(std::fs::metadata(root.join("out/a.txt")).unwrap().permissions().mode() & 0o6000, 0);
+        assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn create_only_refuses_existing_file() {
         let (fs, dir) = temp_fs("create-only");
         write_file(&fs, "a.txt", b"one", false).await.unwrap();
@@ -471,24 +553,126 @@ mod tests {
     }
 }
 
+/// True for anything with this name, including a link that points nowhere.
+pub fn there(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
+}
+
+/// Who owns the folder, when that is not root and we are allowed to give files
+/// away. What an administrator puts into a website then belongs to the website.
+fn folder_owner(dir: &Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    dir.metadata().ok().filter(|m| m.uid() != 0).map(|m| (m.uid(), m.gid()))
+}
+
+/// Give something new to the owner of the folder it is in.
+pub fn adopt(path: &Path) {
+    if let Some((u, g)) = path.parent().and_then(folder_owner) {
+        let _ = std::os::unix::fs::lchown(path, Some(u), Some(g));
+    }
+}
+
+/// Create the missing folders of a path; new ones get their parent's owner.
+fn make_dirs(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    if let Some(p) = path.parent() {
+        make_dirs(p)?;
+    }
+    match std::fs::create_dir(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        r => {
+            r?;
+            adopt(path);
+            Ok(())
+        }
+    }
+}
+
+/// Open a file for writing without following a link that took its place after
+/// the path was checked.
+pub fn open_new(path: &Path, must_be_new: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(p) = path.parent() {
+        make_dirs(p)?;
+    }
+    let new = !there(path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).custom_flags(libc::O_NOFOLLOW);
+    if must_be_new { o.create_new(true) } else { o.create(true).truncate(true) };
+    let f = o.open(path)?;
+    if new {
+        adopt(path);
+    }
+    Ok(f)
+}
+
+/// Owner and safe modes for a tree that was just written: no set-user-ID or
+/// set-group-ID program may appear with a new owner.
+fn settle(dir: &Path, owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let (path, ft) = (e.path(), e.file_type()?);
+        if let Some((u, g)) = owner {
+            std::os::unix::fs::lchown(&path, Some(u), Some(g))?;
+        }
+        if ft.is_dir() {
+            settle(&path, owner)?;
+        } else if ft.is_file() {
+            let mode = e.metadata()?.permissions().mode();
+            if mode & 0o6000 != 0 {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o1777))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Move everything in `from` into `to`. Real folders are merged; files and
+/// links with the same name are replaced.
+fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let old = dst.symlink_metadata().ok().map(|m| m.file_type());
+        match (e.file_type()?.is_dir(), old) {
+            (true, Some(o)) if o.is_dir() => merge(&src, &dst)?,
+            (true, Some(_)) => {
+                std::fs::remove_file(&dst)?;
+                std::fs::rename(&src, &dst)?;
+            }
+            (false, Some(o)) if o.is_dir() => return Err(std::io::Error::other(format!("{} is a folder here but a file in the archive", dst.display()))),
+            _ => std::fs::rename(&src, &dst)?,
+        }
+    }
+    Ok(())
+}
+
 /// Create a `.tar.gz` archive of one or more entries under the managed root.
 /// `dest_rel` must be inside the root and must not already exist. Returns the
 /// archive path relative to the root.
 pub async fn archive(fs: &Fs, paths: &[String], dest_rel: &str) -> Res<String> {
     use std::time::Duration;
     let (root, dest) = resolve(fs, dest_rel)?;
-    if dest.exists() {
+    if there(&dest) {
         return Err(AppError::bad("destination already exists"));
     }
     if paths.is_empty() {
         return Err(AppError::bad("select at least one file or folder"));
     }
+    // Names come from whoever fills the folder: "--" and "--force-local" keep
+    // tar from reading one as an option or as a remote host.
     // Validate every source and collect paths relative to the root so tar
     // never sees an absolute path or `..`.
     let mut rels: Vec<String> = Vec::new();
     for p in paths {
-        let (_, src) = resolve(fs, p)?;
-        if !src.exists() {
+        let (_, src) = resolve_entry(fs, p)?;
+        if !there(&src) {
             return Err(AppError::bad(format!("not found: {p}")));
         }
         fs.whole(&src)?;
@@ -509,7 +693,7 @@ pub async fn archive(fs: &Fs, paths: &[String], dest_rel: &str) -> Res<String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "archive.tar.gz".into());
-    let mut args: Vec<String> = vec!["-czf".into(), dest_name, "-C".to_string(), root.to_string_lossy().to_string()];
+    let mut args: Vec<String> = vec!["--force-local".into(), "-czf".into(), format!("./{dest_name}"), "-C".to_string(), root.to_string_lossy().to_string(), "--".into()];
     args.extend(rels.clone());
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     // tar writes relative to dest's parent directory.
@@ -519,6 +703,7 @@ pub async fn archive(fs: &Fs, paths: &[String], dest_rel: &str) -> Res<String> {
         let _ = tokio::fs::remove_file(&dest).await;
         return Err(AppError::bad(format!("tar failed: {}", out.error_text())));
     }
+    adopt(&dest);
     Ok(dest_rel.trim_matches('/').to_string())
 }
 
@@ -531,7 +716,7 @@ pub async fn extract(fs: &Fs, archive_rel: &str, dest_rel: &str) -> Res<String> 
         return Err(AppError::bad("archive not found"));
     }
     let (_, dest) = resolve(fs, dest_rel)?;
-    if dest.exists() && !dest.is_dir() {
+    if there(&dest) && !dest.is_dir() {
         return Err(AppError::bad("destination exists and is not a folder"));
     }
     let name = src
@@ -547,38 +732,52 @@ pub async fn extract(fs: &Fs, archive_rel: &str, dest_rel: &str) -> Res<String> 
         return Err(AppError::bad("unsupported archive type (use .tar.gz, .tgz, .tar or .zip)"));
     }
     // Refuse archives containing absolute or parent entries before touching disk.
-    let src_s0 = src.to_string_lossy().to_string();
-    let listing = if lower.ends_with(".zip") {
-        crate::model::cmd::run("unzip", &["-Z1", &src_s0], Duration::from_secs(60)).await?
-    } else if lower.ends_with(".tar") {
-        crate::model::cmd::run("tar", &["-tf", &src_s0], Duration::from_secs(60)).await?
+    let zip = lower.ends_with(".zip");
+    let src_s = src.to_string_lossy().to_string();
+    let listing = if zip {
+        crate::model::cmd::run("unzip", &["-Z1", &src_s], Duration::from_secs(60)).await?
     } else {
-        crate::model::cmd::run("tar", &["-tzf", &src_s0], Duration::from_secs(60)).await?
+        crate::model::cmd::run("tar", &["--force-local", "-tf", &src_s], Duration::from_secs(300)).await?
     };
     if !listing.success {
         return Err(AppError::bad(format!("cannot read archive: {}", listing.error_text())));
     }
-    for entry in listing.stdout.lines() {
-        let e = entry.trim();
-        if e.is_empty() {
-            continue;
-        }
-        if e.starts_with('/') || e.split('/').any(|c| c == "..") {
-            return Err(AppError::bad(format!("archive contains an unsafe path: {e}")));
-        }
+    if let Some(e) = listing.stdout.lines().map(str::trim).find(|e| e.starts_with('/') || e.split('/').any(|c| c == "..")) {
+        return Err(AppError::bad(format!("archive contains an unsafe path: {e}")));
     }
+    let fresh = !there(&dest);
     tokio::fs::create_dir_all(&dest).await?;
-    let dest_s = dest.to_string_lossy().to_string();
-    let src_s = src.to_string_lossy().to_string();
-    let out = if lower.ends_with(".zip") {
-        crate::model::cmd::run("unzip", &["-o", "-q", &src_s, "-d", &dest_s], Duration::from_secs(300)).await?
-    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        crate::model::cmd::run("tar", &["-xzf", &src_s, "-C", &dest_s], Duration::from_secs(300)).await?
-    } else {
-        crate::model::cmd::run("tar", &["-xf", &src_s, "-C", &dest_s], Duration::from_secs(300)).await?
-    };
-    if !out.success {
-        return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
+    if fresh {
+        adopt(&dest);
     }
+    // Unpack into a closed folder first and move the result into place, so
+    // links that are already in the destination are replaced, never followed.
+    let stage = dest.join(format!(".rspanel-extract-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&stage)?;
+    let result = async {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700))?;
+        let stage_s = stage.to_string_lossy().to_string();
+        let limit = Duration::from_secs(600);
+        let out = if zip {
+            crate::model::cmd::run("unzip", &["-o", "-q", &src_s, "-d", &stage_s], limit).await?
+        } else {
+            crate::model::cmd::run("tar", &["--force-local", "--no-same-owner", "--no-same-permissions", "-xf", &src_s, "-C", &stage_s], limit).await?
+        };
+        if !out.success {
+            return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
+        }
+        let (stage, dest) = (stage.clone(), dest.clone());
+        tokio::task::spawn_blocking(move || {
+            settle(&stage, folder_owner(&dest))?;
+            merge(&stage, &dest)
+        })
+        .await
+        .map_err(|e| AppError::bad(e.to_string()))?
+        .map_err(|e| AppError::bad(format!("extract failed: {e}")))
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&stage).await;
+    result?;
     Ok(dest_rel.trim_matches('/').to_string())
 }

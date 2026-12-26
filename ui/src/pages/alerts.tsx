@@ -41,6 +41,7 @@ function Rules({ s, reload }: { s: any; reload: () => Promise<void> }) {
 }
 /** Page where the cause of an alert can be looked at. */
 const LOOK: [RegExp, string, string][] = [
+  [/^cve/, '/security?tab=cve', 'Open vulnerabilities'], [/^firewall/, '/firewall', 'Open firewall'], [/^panel-brute/, '/firewall?tab=protection', 'Open attack protection'],
   [/disk/i, '/system', 'Open disk usage'], [/mem|load|cpu/i, '/processes', 'Open processes'], [/cert/i, '/ssl', 'Open certificates'],
   [/ssh/i, '/security', 'Open security'], [/docker|container/i, '/docker', 'Open Docker'], [/service|unit|nginx/i, '/services', 'Open services'],
 ];

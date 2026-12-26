@@ -4,6 +4,7 @@ import { fmtNum, fmtShort, hostMs, plural } from '../format';
 import { go, useQueryState } from '../router';
 import { Banner, Button, confirm, Empty, Facts, FormDialog, Icon, Load, openDialog, Panel, Select, Stats, Status, Table, Tabs, Tag, TextArea, TextField, toast, Two, useForm } from '../ui';
 import { Bars } from '../ui/chart';
+import { Vulnerabilities } from './vulnerabilities';
 
 const isPublic = (a: string) => !(a.startsWith('127.') || a === '::1' || a === '[::1]' || a.startsWith('::ffff:127.'));
 const hostTime = (ts: string) => <span className="nowrap">{fmtShort(hostMs(ts))}</span>;
@@ -109,7 +110,7 @@ function Users() {
   const q = useApi('security/accounts');
   return <Panel title="Login accounts" meta="Users of this server that have a shell"><Load q={q}>{(a: any) => <Table rows={a.accounts as any[]} id={(u) => u.username} columns={[{ head: 'Account', cell: (u) => <span className="name"><Icon name={u.root ? 'admin_panel_settings' : 'person'} />{u.username}</span> }, { head: 'UID', end: true, cell: (u) => u.uid }, { head: 'Home', grow: true, cell: (u) => <span className="mono">{u.home}</span> }, { head: 'Shell', cell: (u) => <span className="mono">{u.shell}</span> }]} />}</Load></Panel>;
 }
-const TABS = { overview: ['Overview', Overview], ssh: ['SSH', Ssh], fail2ban: ['Fail2Ban', Fail2ban], logins: ['Sign-ins', Logins], ports: ['Ports', Ports], web: ['Web requests', Web], blocked: ['Firewall log', Blocked], users: ['Server users', Users] } as const;
+const TABS = { overview: ['Overview', Overview], cve: ['Vulnerabilities', Vulnerabilities], ssh: ['SSH', Ssh], fail2ban: ['Fail2Ban', Fail2ban], logins: ['Sign-ins', Logins], ports: ['Ports', Ports], web: ['Web requests', Web], blocked: ['Firewall log', Blocked], users: ['Server users', Users] } as const;
 export default function Security() {
   const [tab, setTab] = useQueryState<keyof typeof TABS>('tab', 'overview');
   const View = (TABS[tab] ?? TABS.overview)[1];

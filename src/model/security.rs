@@ -187,8 +187,40 @@ fn parse_sshd_t(text: &str) -> Value {
     })
 }
 
+/// `sshd -T` refuses to work without this folder, which is missing while no
+/// session is open on systems that start sshd on demand.
+async fn sshd_config() -> Res<cmd::CmdOut> {
+    let _ = std::fs::create_dir("/run/sshd");
+    cmd::run("sshd", &["-T"], T).await
+}
+
+/// "Listen=0.0.0.0:22 (Stream)" for every address of an active socket unit.
+fn socket_ports(show: &str) -> Vec<String> {
+    if !show.lines().any(|l| l == "ActiveState=active") {
+        return vec![];
+    }
+    show.lines().filter_map(|l| l.strip_prefix("Listen=")?.split_whitespace().next()?.rsplit(':').next().map(str::to_string)).collect()
+}
+
+/// Every port SSH listens on; `sshd -T` prints one line for each.
+pub async fn ssh_ports() -> Vec<String> {
+    let text = sshd_config().await.map(|o| o.stdout).unwrap_or_default();
+    let mut v: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("port ")).map(str::to_string).collect();
+    // Ubuntu starts sshd on demand; then systemd is the one that listens.
+    let socket = cmd::run("systemctl", &["show", "ssh.socket", "-p", "Listen", "-p", "ActiveState"], T).await.map(|o| o.stdout).unwrap_or_default();
+    v.extend(socket_ports(&socket));
+    v.iter_mut().for_each(|p| *p = p.trim().to_string());
+    v.retain(|p| p.parse::<u16>().is_ok());
+    v.sort();
+    v.dedup();
+    if v.is_empty() {
+        v.push("22".into());
+    }
+    v
+}
+
 pub async fn ssh() -> Res<Value> {
-    let out = cmd::run("sshd", &["-T"], T).await?;
+    let out = sshd_config().await?;
     if !out.success {
         return Ok(json!({ "available": false, "error": out.error_text() }));
     }
@@ -534,7 +566,7 @@ pub async fn accounts() -> Res<Value> {
 /// One call the page can use to render its top cards.
 pub async fn overview(state: &State) -> Res<Value> {
     let ports = ports().await.unwrap_or(json!({ "ports": [] }));
-    let fw = crate::model::firewall::status(state).await.unwrap_or(json!({ "available": false }));
+    let fw = crate::model::firewall::active().await;
     let ssh = ssh().await.unwrap_or(json!({ "available": false }));
     let f2b = fail2ban().await.unwrap_or(json!({ "available": false }));
     let access = access_logs(state, 1).await.unwrap_or(json!({ "total_requests": 0 }));
@@ -556,7 +588,7 @@ pub async fn overview(state: &State) -> Res<Value> {
         .as_array()
         .map(|a| a.iter().all(|f| f["ok"].as_bool().unwrap_or(true)))
         .unwrap_or(false);
-    let fw_on = fw["active"].as_bool().unwrap_or(false);
+    let fw_on = fw.1;
     let banned: u64 = f2b["jails"]
         .as_array()
         .map(|a| a.iter().map(|j| j["currently_banned"].as_u64().unwrap_or(0)).sum())
@@ -639,6 +671,12 @@ fn weak_tls_vhosts(dir: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ports_of_a_socket_unit() {
+        assert_eq!(socket_ports("Listen=0.0.0.0:2222 (Stream)\nListen=[::]:2222 (Stream)\nActiveState=active\n"), ["2222", "2222"]);
+        assert!(socket_ports("Listen=0.0.0.0:22 (Stream)\nActiveState=inactive\n").is_empty());
+    }
 
     #[test]
     fn splits_host_port() {

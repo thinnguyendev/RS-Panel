@@ -42,8 +42,12 @@ pub async fn login(
     portal: Option<i64>,
 ) -> Res<Login> {
     let denied = |msg: &str| AppError::new(StatusCode::UNAUTHORIZED, msg);
+    // Names end up in the activity log; no real one is longer than this.
+    if username.len() > 64 || username.chars().any(char::is_control) || password.len() > 1024 {
+        return Err(denied("invalid username or password"));
+    }
     let guard = &state.sessions.guard;
-    let policy = guard.policy(&state.db);
+    let policy = guard.sign_in_policy(&state.db);
     let needs_captcha = guard.captcha_needed(&policy, ip) && !guard.has_pass(ip, username);
     if let Err(minutes) = guard.begin(&policy, ip) {
         return Err(AppError::new(
@@ -66,12 +70,15 @@ pub async fn login(
     }
     let failed = |user: &str, action: &str, msg: &str| -> Res<Login> {
         state.db.audit(user, action, ip)?;
+        guard::report(state, ip);
         if guard.fail(&policy, ip) {
             state.db.audit(user, "login_blocked", &format!("{ip} for {} min", policy.block_minutes))?;
         }
         Err(denied(msg))
     };
     let Some((user, hash)) = state.db.find_user(username)? else {
+        // Same work as for a real account, so the time does not tell names apart.
+        auth::verify_nothing(password);
         return failed(username, "login_failed", "invalid username or password");
     };
     if !auth::verify_password(password, &hash) {
@@ -90,7 +97,7 @@ pub async fn login(
             guard.refund(ip);
             return Err(denied("totp_required"));
         };
-        if !auth::verify_totp(secret, code) {
+        if !auth::verify_totp(secret, code) || !guard.first_use(user.id, code) {
             return failed(&user.username, "login_totp_failed", "invalid TOTP code");
         }
     }
@@ -135,6 +142,7 @@ pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &cra
         }
         Err(e) => {
             guard.fail(&policy, ip);
+            guard::report(state, ip);
             state.db.audit("passkey", "login_failed", ip)?;
             Err(e)
         }
