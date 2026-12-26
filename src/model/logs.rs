@@ -57,12 +57,17 @@ fn file_sources(state: &State) -> Vec<(Source, PathBuf)> {
         dirs.push((h.logs_dir.clone(), "Websites"));
     }
     let mut out = Vec::new();
+    let Ok(see) = crate::model::access::scope(state, "site") else { return out };
     for (dir, group) in dirs {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.filter_map(|e| e.ok()) {
             let name = e.file_name().to_string_lossy().to_string();
             // file_type() does not follow links, so a planted symlink is skipped.
             if !is_log_name(&name) || !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let site = name.strip_suffix(".error.log").or(name.strip_suffix(".log")).unwrap_or(&name);
+            if group == "Websites" && !see(site) {
                 continue;
             }
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);

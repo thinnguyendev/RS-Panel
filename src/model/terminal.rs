@@ -45,7 +45,7 @@ enum TermIn {
 }
 
 /// PTY-backed shell over WebSocket.
-pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>) {
+pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, full_root: bool) {
     let pty_system = native_pty_system();
     let pair = match pty_system.openpty(PtySize {
         rows: 24,
@@ -61,7 +61,12 @@ pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>) {
             return;
         }
     };
-    let mut cmd = if let Some(user) = terminal_user.as_deref() {
+    let mut cmd = if full_root {
+        // A transient unit is not bound by the panel's own sandbox.
+        let mut c = CommandBuilder::new("systemd-run");
+        c.args(["--quiet", "--collect", "--wait", "--pty", "--setenv=TERM=xterm-256color", "--setenv=HOME=/root", "--working-directory=/root", "/bin/bash", "-l"]);
+        c
+    } else if let Some(user) = terminal_user.as_deref() {
         if valid_unix_user(user) && unsafe { libc::geteuid() } == 0 {
             // Running as root: drop to the configured user for the shell.
             let mut c = CommandBuilder::new("runuser");

@@ -11,7 +11,7 @@
 .find:hover { background: var(--md-sys-color-surface-container-highest); }
 kbd { font: 500 11px/16px var(--md-ref-typeface-plain); padding: 1px 6px; border: var(--hairline); border-radius: var(--md-sys-shape-corner-extra-small); color: var(--md-sys-color-on-surface-variant); }
 
-.main { grid-area: main; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.main { grid-area: main; overflow: hidden auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); align-content: start; max-inline-size: var(--page-max); margin-inline: auto; padding: var(--gap) 16px 24px; }
 .page.fill { block-size: 100%; grid-template-rows: minmax(0, 1fr); padding-block-end: var(--gap); }
 
@@ -80,10 +80,18 @@ kbd { font: 500 11px/16px var(--md-ref-typeface-plain); padding: 1px 6px; border
 
 /* sign-in */
 .auth { min-block-size: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--md-sys-color-surface-container); }
-.auth form { display: grid; gap: 16px; inline-size: min(380px, 100%); padding: 28px 24px 24px; border: var(--hairline); border-radius: var(--md-sys-shape-corner-extra-large); background: var(--md-sys-color-surface-container-lowest); --field-bg: var(--md-sys-color-surface-container-lowest); --field-h: 48px; --control-h: 44px; animation: sheet-up 400ms var(--md-sys-motion-easing-emphasized-decelerate); }
-[data-theme='dark'] .auth form { background: var(--md-sys-color-surface-container-high); --field-bg: var(--md-sys-color-surface-container-high); }
+.auth-card { display: grid; gap: 16px; inline-size: min(380px, 100%); padding: 28px 24px 24px; border: var(--hairline); border-radius: var(--md-sys-shape-corner-extra-large); background: var(--md-sys-color-surface-container-lowest); --field-bg: var(--md-sys-color-surface-container-lowest); --field-h: 48px; --control-h: 44px; animation: sheet-up 400ms var(--md-sys-motion-easing-emphasized-decelerate); }
+[data-theme='dark'] .auth-card { background: var(--md-sys-color-surface-container-high); --field-bg: var(--md-sys-color-surface-container-high); }
 .auth img { inline-size: 40px; block-size: 40px; }
 .auth h1 { font: 500 22px/28px var(--md-ref-typeface-brand); }
+/* room for the provider's own challenge window */
+.auth-card.check { inline-size: min(480px, 100%); padding-inline: 16px; }
+.captcha-frame { inline-size: 100%; block-size: min(600px, 68dvh); border: 0; color-scheme: light; }
+[data-theme='dark'] .captcha-frame { color-scheme: dark; }
+.captcha-pic { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-small); padding-inline: 8px 4px; background: var(--md-sys-color-surface-container); }
+.captcha-pic svg { inline-size: 220px; max-inline-size: 100%; block-size: 72px; }
+.blocked { margin: 0; padding: 0 var(--pad) 8px; list-style: none; }
+.blocked li { display: flex; align-items: center; gap: 12px; min-block-size: var(--control-h); }
 @keyframes sheet-up { from { opacity: 0; transform: translateY(16px); } }
 
 /* page-specific frames that need to own the viewport */
@@ -110,3 +118,11 @@ kbd { font: 500 11px/16px var(--md-ref-typeface-plain); padding: 1px 6px; border
 .swatches button[aria-checked='true'] { background: var(--md-sys-color-secondary-container); }
 .qr { inline-size: 180px; background: #fff; border-radius: var(--md-sys-shape-corner-small); padding: 8px; justify-self: center; }
 .qr svg { inline-size: 100%; block-size: auto; }
+
+/* ---------- accounts, visitor pages, Google Drive ---------- */
+.perms { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 16px; }
+.perms fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; display: flex; flex-direction: column; gap: 2px; }
+.perms legend { padding: 0 0 4px; font-weight: 600; }
+.page-preview { inline-size: 100%; block-size: min(60vh, 520px); border: 1px solid var(--md-sys-color-outline-variant); border-radius: 12px; background: #fff; }
+.drive-code { font-size: 28px; letter-spacing: .08em; }
+.steps { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }

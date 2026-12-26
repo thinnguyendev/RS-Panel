@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
-import { POST, PUT, useApi } from '../api';
+import { DEL, isMember, POST, PUT, useApi } from '../api';
 import { useSession } from '../app';
-import { fmtTime, setTimezones } from '../format';
+import { fmtAgo, fmtShort, fmtTime, setTimezones } from '../format';
 import { PALETTES, setPref, usePrefs } from '../prefs';
-import { Banner, Button, confirm, CopyButton, Dialog, FormDialog, FormGrid, Load, openDialog, Panel, Segmented, Select, SettingRow, Status, TextField, toast, useForm } from '../ui';
+import { Banner, Button, confirm, CopyButton, Dialog, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Segmented, Select, SettingRow, Status, TextField, toast, useForm } from '../ui';
+import { addPasskey, passkeysWork } from '../ui/passkey';
+import { Protection } from './protection';
+import { PanelDomain, RootAccess, VisitorPages } from './settings-server';
 
 function Appearance() {
   const p = usePrefs();
@@ -46,6 +49,24 @@ function Password({ close }: { close: () => void }) {
   const f = useForm({ current: '', next: '', repeat: '' });
   return <FormDialog size="small" title="Change password" submit="Change password" close={close} onSubmit={async () => { if (f.v.next !== f.v.repeat) throw new Error('The two new passwords do not match.'); await POST('auth/password', { current: f.v.current, new: f.v.next }); toast('Password changed'); }}><TextField label="Current password" type="password" autoComplete="current-password" required autoFocus {...f.bind('current')} /><TextField label="New password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters." {...f.bind('next')} /><TextField label="Repeat new password" type="password" autoComplete="new-password" required {...f.bind('repeat')} /></FormDialog>;
 }
+function NewPasskey({ close, done }: { close: () => void; done: () => Promise<void> }) {
+  const f = useForm({ name: '', password: '' });
+  return <FormDialog size="small" title="Add a passkey" submit="Continue" close={close} onSubmit={async () => { await addPasskey(f.v.name.trim(), f.v.password); toast('Passkey added'); void done(); }}>
+    <p>Your device asks for a fingerprint, face or PIN. After that you can sign in here without a password or code.</p>
+    <TextField label="Name" placeholder="My phone" maxLength={60} {...f.bind('name')} />
+    <TextField label="Your password" type="password" autoComplete="current-password" required hint="Confirms that it is you." {...f.bind('password')} />
+  </FormDialog>;
+}
+function Passkeys() {
+  const q = useApi<{ passkeys: { id: number; name: string; rp_id: string; created_at: string | number; last_used: string | number | null }[]; rp_id: string | null }>('auth/passkeys');
+  return (
+    <Panel title="Passkeys" actions={passkeysWork() && q.data?.rp_id && <Button icon="add" onClick={() => { openDialog((close) => <NewPasskey close={close} done={q.reload} />); }}>Add a passkey</Button>}><Load q={q} rows={1}>{(d) => <>
+      {(!d.rp_id || !passkeysWork()) && <Banner tone="info">Passkeys need a domain name with HTTPS. Open the panel at its own domain to add one.</Banner>}
+      {d.passkeys.map((k) => <SettingRow key={k.id} title={k.name} hint={`For ${k.rp_id}. Added ${fmtShort(k.created_at as any)}. ${k.last_used ? `Last used ${fmtAgo(k.last_used as any)}` : 'Not used yet'}.`}><IconButton icon="delete" danger label={`Remove ${k.name}`} onClick={async () => { if (await confirm({ title: `Remove ${k.name}?`, body: 'It can no longer sign in here. Delete it on your device as well.', action: 'Remove', danger: true })) { await DEL(`auth/passkeys/${k.id}`); toast('Passkey removed'); await q.reload(); } }} /></SettingRow>)}
+      {!d.passkeys.length && <SettingRow title="No passkeys" hint="Sign in with a fingerprint, face or device PIN instead of a password. A passkey works only at the domain it was made for." />}
+    </>}</Load></Panel>
+  );
+}
 function SignIn() {
   const me = useApi('auth/me');
   return <Panel title="Your sign-in"><Load q={me} rows={2}>{(m: any) => <>
@@ -77,7 +98,7 @@ export default function Settings() {
   const { health } = useSession();
   return (
     <div className="stack narrow">
-      <Appearance /><SignIn /><Zone /><Entrance />
+      <Appearance /><SignIn /><Passkeys />{!isMember() && <><Protection /><Zone /><Entrance /><PanelDomain /><VisitorPages /><RootAccess /></>}
       <div className="muted small">RS Panel {health.version} on {health.hostname}.</div>
     </div>
   );

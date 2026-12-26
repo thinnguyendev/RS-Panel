@@ -89,6 +89,9 @@ pub async fn ping(state: &State) -> bool {
 
 pub async fn list_containers(state: &State) -> Res<Vec<Container>> {
     let v = get_json(state, "/containers/json?all=1").await?;
+    let see = crate::model::access::scope(state, "container")?;
+    let see_app = crate::model::access::scope(state, "app")?;
+    let member = crate::model::access::sub().is_some();
     let mut out = Vec::new();
     for c in v.as_array().cloned().unwrap_or_default() {
         let names = c["Names"]
@@ -104,6 +107,11 @@ pub async fn list_containers(state: &State) -> Res<Vec<Container>> {
             .as_str()
             .unwrap_or("")
             .to_string();
+        // An administrator needs both open, a sub account owns one of the two.
+        let open = if member { see(&names) || !project.is_empty() && see_app(&project) } else { see(&names) && see_app(&project) };
+        if !open {
+            continue;
+        }
         let ports = c["Ports"]
             .as_array()
             .map(|a| {
@@ -303,6 +311,7 @@ pub async fn container_stats(state: &State, id: &str) -> Res<ContainerStats> {
 /// All compose projects detected from app directories.
 pub async fn list_projects(state: &State) -> Res<Vec<Project>> {
     let apps_dir = std::path::PathBuf::from(&state.cfg.apps_dir);
+    let see = crate::model::access::scope(state, "app")?;
     let mut out = Vec::new();
     if !apps_dir.exists() {
         return Ok(out);
@@ -313,7 +322,7 @@ pub async fn list_projects(state: &State) -> Res<Vec<Project>> {
             continue;
         }
         let name = ent.file_name().to_string_lossy().to_string();
-        if !valid_app_name(&name) {
+        if !valid_app_name(&name) || !see(&name) {
             continue;
         }
         let compose = ent.path().join("docker-compose.yml");

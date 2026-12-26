@@ -1,6 +1,6 @@
 /** Building blocks that talk to the API: jobs, log dialogs, editor dialogs. */
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { GET, POST, useApi } from '../api';
+import { GET, isMember, POST, useApi } from '../api';
 import { fmtAgo, fmtDuration } from '../format';
 import { useCompact } from '../prefs';
 import { Banner, Button, confirm, CopyButton, Dialog, IconButton, Load, LogView, openDialog, Search, Skeleton, Status, toast, type Tone } from './index';
@@ -65,7 +65,7 @@ function JobDialog({ id, title, close, done }: { id: string; title: string; clos
     <Dialog size="large" title={title} close={close} meta={j && <>{j.user} · {fmtAgo(j.started)}{j.finished && ` · took ${fmtDuration(Math.max(0, j.finished - j.started))}`}</>}
       head={j && <JobStatus job={j} />}
       actions={<>
-        {j?.status === 'running' && <Button danger kind="text" onClick={async () => {
+        {j?.status === 'running' && !isMember() && <Button danger kind="text" onClick={async () => {
           if (await confirm({ title: 'Stop this job?', body: 'Stopping a package upgrade or restore halfway can leave the system in an incomplete state.', action: 'Stop job', danger: true })) await POST(`jobs/${id}/cancel`);
         }}>Stop job</Button>}
         <Button kind="tonal" onClick={close}>{j?.status === 'running' ? 'Continue in background' : 'Close'}</Button>
@@ -75,6 +75,16 @@ function JobDialog({ id, title, close, done }: { id: string; title: string; clos
     </Dialog>
   );
 }
+
+/** Row action for sub accounts: give something back to the administrators. */
+export const handBack = (kind: string, name: string, done: () => unknown) => isMember() && {
+  label: 'Hand back to administrators', icon: 'swap_horiz' as const, onClick: async () => {
+    if (!(await confirm({ title: `Hand back ${name}?`, body: 'You lose access to it, and administrators can see and change it. Only they can give it to you again.', action: 'Hand back', danger: true }))) return;
+    await POST('release', { kind, name });
+    toast(`${name} was handed back`);
+    await done();
+  },
+};
 
 /** Show the tail of a log endpoint; `pick` extracts the text. */
 export function openLog(title: string, path: string, pick: (r: any) => string | string[], meta?: string) {

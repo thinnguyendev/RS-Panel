@@ -101,6 +101,8 @@ pub async fn list_sites(
 ) -> Res<Json<Value>> {
     hosting_required(&state)?;
     let sites = hosting::list_sites(&state).await?;
+    let owners = state.db.owners("site")?;
+    let names: std::collections::HashMap<i64, String> = state.db.accounts()?.into_iter().map(|a| (a.id, a.username)).collect();
     let items: Vec<Value> = sites
         .iter()
         .map(|s| {
@@ -108,6 +110,7 @@ pub async fn list_sites(
             if let Value::Object(ref mut m) = v {
                 m.insert("status".into(), hosting::site_status(&state, s));
                 m.insert("root_exists".into(), json!(hosting::root_exists(s)));
+                m.insert("owner".into(), json!(owners.get(&s.name).and_then(|o| names.get(&o.0))));
             }
             v
         })
@@ -301,7 +304,8 @@ pub async fn issue_cert(
     let Some(mut site) = sites.into_iter().find(|s| s.name.eq_ignore_ascii_case(&name)) else {
         return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
     };
-    if let Some(aliases) = req.aliases {
+    // Sub accounts change names on their own route, which checks each one.
+    if let Some(aliases) = req.aliases.filter(|_| crate::model::access::sub().is_none()) {
         site.aliases = aliases;
     }
     if !site.ssl {

@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
-import { apiUrl, enc, GET, POST, useApi } from '../api';
+import { apiUrl, can, enc, isMember, GET, POST, useApi } from '../api';
 import { baseName, dirName, fmtBytes, fmtShort, plural } from '../format';
 import { useQueryState } from '../router';
-import { Banner, Button, Checkbox, confirm, Empty, FormDialog, Icon, IconButton, Load, MenuButton, openDialog, Panel, Search, Table, Tag, TextField, toast, useForm } from '../ui';
+import { Banner, Button, Checkbox, confirm, Empty, FormDialog, Icon, IconButton, Load, MenuButton, openDialog, Panel, Search, Table, Tag, TextField, toast, useForm, type RowAction } from '../ui';
 import { openEditor } from '../ui/shared';
 
 interface Entry { name: string; path: string; is_dir: boolean; size: number; modified: number; mode: number; symlink: boolean }
@@ -52,7 +52,7 @@ export default function Files() {
   const edit = async (path: string) => {
     const r = await GET(`files/read?path=${enc(path)}`);
     if (r.binary) throw new Error('This is a binary file. Download it instead.');
-    openEditor({ title: baseName(path), meta: `${root}/${dirName(path)}`, name: path, text: r.content, keepOpen: true, save: async (content) => { await POST('files/write', { path, content }); void q.reload(); } });
+    openEditor({ title: baseName(path), meta: `${root}/${dirName(path)}`, name: path, text: r.content, keepOpen: true, save: !can('files.edit') ? undefined : async (content) => { await POST('files/write', { path, content }); void q.reload(); } });
   };
   // fetch() cannot report upload progress, XHR can.
   const upload = (files: FileList | File[]) => new Promise<void>((resolve, reject) => {
@@ -84,24 +84,24 @@ export default function Files() {
 
   return (
     <div className={over ? 'drop' : undefined}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
+      onDragOver={(e) => { if (can('files.edit') && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
-      onDrop={(e) => { e.preventDefault(); setOver(false); void upload([...e.dataTransfer.files]); }}>
+      onDrop={(e) => { e.preventDefault(); setOver(false); if (can('files.edit')) void upload([...e.dataTransfer.files]); }}>
       <Panel>
         <header className="panel-head">
           {parts.length > 0 && <IconButton icon="arrow_upward" label="Parent folder" onClick={() => open(dirName(cwd))} />}
           <nav className="crumbs" aria-label="Folder">
-            <button type="button" onClick={() => open('')}>{root || '/'}</button>
+            <button type="button" onClick={() => open('')}>{root || (isMember() ? 'Websites' : '/')}</button>
             {parts.map((p, i) => <span className="row" style={{ gap: 0 }} key={i}><Icon name="chevron_right" /><button type="button" onClick={() => open(parts.slice(0, i + 1).join('/'))}>{p}</button></span>)}
           </nav>
           <Search value={find} onChange={setFind} />
           <IconButton icon="refresh" label="Refresh" onClick={q.reload} />
-          <MenuButton label="New" icon="add" items={[
+          {can('files.edit') && <><MenuButton label="New" icon="add" items={[
             { label: 'New file', icon: 'description', onClick: () => prompt({ title: 'New file', label: 'Name', value: '', hint: 'Use slashes to create it in a subfolder.', submit: 'Create', run: async (n) => { await POST('files/write', { path: join(n), content: '', create_only: true }); await q.reload(); await edit(join(n)); } }) },
             { label: 'New folder', icon: 'folder', onClick: () => prompt({ title: 'New folder', label: 'Name', value: '', submit: 'Create', run: async (n) => { await POST('files/mkdir', { path: join(n) }); await done('Folder created'); } }) },
           ]} />
           <Button icon="upload" kind="filled" busy={progress !== null} onClick={() => input.current?.click()}>{progress === null ? 'Upload' : `${Math.round(progress * 100)}%`}</Button>
-          <input ref={input} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void upload(f); }} />
+          <input ref={input} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void upload(f); }} /></>}
         </header>
         {chosen.length > 0 && (
           <Banner tone="info" action={<><Button kind="text" icon="folder_zip" onClick={() => archive(chosen)}>Archive</Button><Button kind="text" danger icon="delete" onClick={() => remove(chosen)}>Delete</Button><IconButton icon="close" label="Clear selection" onClick={() => setPicked(new Set())} /></>}>{plural(chosen.length, 'item')} selected</Banner>
@@ -119,12 +119,12 @@ export default function Files() {
             actions={(e) => [
               !e.is_dir && { label: 'Download', icon: 'download', main: true, download: true, href: apiUrl(`files/download?path=${enc(e.path)}`) },
               !e.is_dir && { label: 'Edit', icon: 'edit', onClick: () => edit(e.path) },
-              ARCHIVE.test(e.name) && { label: 'Extract', icon: 'unarchive', onClick: () => prompt({ title: `Extract ${e.name}`, label: 'Into folder', value: e.path.replace(ARCHIVE, ''), submit: 'Extract', run: async (dest) => { await POST('files/extract', { path: e.path, dest }); await done('Extracted'); } }) },
+              ...(!can('files.edit') ? [] : ([ARCHIVE.test(e.name) && { label: 'Extract', icon: 'unarchive', onClick: () => prompt({ title: `Extract ${e.name}`, label: 'Into folder', value: e.path.replace(ARCHIVE, ''), submit: 'Extract', run: async (dest) => { await POST('files/extract', { path: e.path, dest }); await done('Extracted'); } }) },
               { label: 'Rename or move', icon: 'drive_file_move', onClick: () => prompt({ title: `Rename ${e.name}`, label: 'New path', value: e.path, hint: `Inside ${root}. Change the folder to move it.`, submit: 'Save', run: async (to) => { if (to !== e.path) { await POST('files/rename', { from: e.path, to }); await done('Renamed'); } } }) },
               { label: 'Copy', icon: 'file_copy', onClick: () => prompt({ title: `Copy ${e.name}`, label: 'Destination', value: `${e.path}.copy`, submit: 'Copy', run: async (to) => { await POST('files/copy', { from: e.path, to }); await done('Copied'); } }) },
               { label: 'Archive', icon: 'archive', onClick: () => archive([e]) },
               { label: 'Permissions', icon: 'key', onClick: () => { openDialog((close) => <Permissions e={e} close={close} done={q.reload} />); } },
-              { label: 'Delete', icon: 'delete', danger: true, onClick: () => remove([e]) },
+              { label: 'Delete', icon: 'delete', danger: true, onClick: () => remove([e]) }] as (RowAction | false)[])),
             ]} />
         )}</Load>
       </Panel>

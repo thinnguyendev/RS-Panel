@@ -193,9 +193,13 @@ async fn prune(state: &State) {
 }
 
 pub async fn list(state: &State, limit: usize) -> Res<Vec<Job>> {
+    let see = crate::model::access::user_scope(state)?;
     let mut out = Vec::new();
-    for id in ids(state).into_iter().take(limit) {
-        if let Ok(j) = load(state, &id).await {
+    for id in ids(state) {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(j) = load(state, &id).await.ok().filter(|j| see(&j.user)) {
             out.push(j);
         }
     }
@@ -204,6 +208,9 @@ pub async fn list(state: &State, limit: usize) -> Res<Vec<Job>> {
 
 pub async fn get(state: &State, id: &str) -> Res<(Job, String)> {
     let job = load(state, id).await?;
+    if !crate::model::access::user_scope(state)?(&job.user) {
+        return Err(AppError::new(axum::http::StatusCode::NOT_FOUND, "job not found"));
+    }
     let log = crate::model::logs::tail_text(&dir(state).join(format!("{id}.log")), LOG_TAIL)
         .await
         .unwrap_or_default();
@@ -211,7 +218,7 @@ pub async fn get(state: &State, id: &str) -> Res<(Job, String)> {
 }
 
 pub async fn cancel(state: &State, id: &str) -> Res<()> {
-    let job = load(state, id).await?;
+    let job = get(state, id).await?.0;
     if job.status != "running" {
         return Err(AppError::bad("job is not running"));
     }

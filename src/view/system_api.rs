@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::model::config::State as SharedState;
 use crate::model::err::{AppError, Res};
-use crate::model::{backup, cron, databases, docker, host, jobs, logs, schedule, security, sshkeys, traffic};
+use crate::model::{backup, cron, databases, docker, gdrive, host, jobs, logs, schedule, security, sshkeys, traffic};
 use crate::view::http::{client_ip, AuthUser};
 
 type J = Res<Json<Value>>;
@@ -135,8 +135,8 @@ pub struct DirQuery {
     pub path: String,
 }
 
-pub async fn disk_usage(_u: AuthUser, Query(q): Query<DirQuery>) -> J {
-    Ok(Json(host::disk_usage(&q.path).await?))
+pub async fn disk_usage(State(st): State<SharedState>, _u: AuthUser, Query(q): Query<DirQuery>) -> J {
+    Ok(Json(host::disk_usage(&crate::model::access::private_roots(&st)?, &q.path).await?))
 }
 
 pub async fn cleanup_get(State(st): State<SharedState>, _u: AuthUser) -> J {
@@ -176,7 +176,9 @@ pub async fn logs_read(State(st): State<SharedState>, _u: AuthUser, Query(q): Qu
 // ---------------- backup plans ----------------
 
 pub async fn plans_list(State(st): State<SharedState>, _u: AuthUser) -> J {
-    Ok(Json(json!({ "plans": schedule::load(&st), "rclone": schedule::remotes().await, "timezone": crate::model::prefs::server_timezone() })))
+    // The server's rclone remotes belong to the administrators.
+    let rclone = if crate::model::access::sub().is_some() { json!({ "installed": false, "remotes": [] }) } else { json!(schedule::remotes().await) };
+    Ok(Json(json!({ "plans": schedule::list(&st), "rclone": rclone, "timezone": crate::model::prefs::server_timezone() })))
 }
 
 pub async fn plan_save(State(st): State<SharedState>, u: AuthUser, Json(p): Json<schedule::Plan>) -> J {
@@ -192,10 +194,7 @@ pub async fn plan_delete(State(st): State<SharedState>, u: AuthUser, Path(id): P
 }
 
 pub async fn plan_run(State(st): State<SharedState>, u: AuthUser, Path(id): Path<String>) -> J {
-    let plan = schedule::load(&st)
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::new(axum::http::StatusCode::NOT_FOUND, "backup plan not found"))?;
+    let plan = schedule::find(&st, &id)?;
     if plan.last_status == "running" {
         return Err(AppError::bad("this backup is already running"));
     }
@@ -237,6 +236,7 @@ pub async fn backup_upload(State(st): State<SharedState>, u: AuthUser, mut form:
         .take(80)
         .collect();
     let name = format!("upload-{stem}-{}.sql", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    crate::model::access::claim(&st, "backup", &name)?;
     let path = backup::resolve(&st, &name)?;
     let dir = st.cfg.data_path("backups");
     tokio::fs::create_dir_all(&dir).await?;
@@ -252,6 +252,7 @@ pub async fn backup_upload(State(st): State<SharedState>, u: AuthUser, mut form:
     .await;
     if let Err(e) = result {
         let _ = tokio::fs::remove_file(&tmp).await;
+        st.db.set_owner("backup", &name, None)?;
         return Err(e);
     }
     tokio::fs::rename(&tmp, &path).await?;
@@ -410,4 +411,44 @@ pub struct TrafficQuery {
 
 pub async fn site_traffic(State(st): State<SharedState>, _u: AuthUser, Path(name): Path<String>, Query(q): Query<TrafficQuery>) -> J {
     Ok(Json(traffic::site(&st, &name, q.hours.unwrap_or(24)).await?))
+}
+
+// ---------------- Google Drive ----------------
+
+/// Administrators share one connection; every sub account has its own.
+fn drive_owner() -> i64 {
+    crate::model::access::sub().map_or(0, |a| a.id)
+}
+
+pub async fn drive_get(State(st): State<SharedState>, _u: AuthUser) -> J {
+    Ok(Json(gdrive::view(&st, drive_owner())))
+}
+
+#[derive(Deserialize)]
+pub struct DriveReq {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+}
+
+pub async fn drive_connect(State(st): State<SharedState>, _u: AuthUser, Json(r): Json<DriveReq>) -> J {
+    Ok(Json(gdrive::connect(&st, drive_owner(), &r.client_id, &r.client_secret).await?))
+}
+
+pub async fn drive_poll(State(st): State<SharedState>, u: AuthUser) -> J {
+    let r = gdrive::poll(&st, drive_owner()).await?;
+    if r["connected"] == true {
+        st.db.audit(&u.username, "drive_connect", r["email"].as_str().unwrap_or(""))?;
+    }
+    Ok(Json(r))
+}
+
+pub async fn drive_test(State(st): State<SharedState>, _u: AuthUser) -> J {
+    Ok(Json(gdrive::test(&st, drive_owner()).await?))
+}
+
+pub async fn drive_disconnect(State(st): State<SharedState>, u: AuthUser) -> J {
+    gdrive::disconnect(&st, drive_owner()).await?;
+    st.db.audit(&u.username, "drive_disconnect", "")?;
+    ok()
 }

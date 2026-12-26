@@ -70,7 +70,29 @@ pub async fn list(state: &State) -> Res<Vec<Value>> {
     if !out.success {
         return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("pure-pw: {}", out.error_text())));
     }
-    Ok(parse_list(&out.stdout))
+    let see = crate::model::access::scope(state, "ftp")?;
+    let mut rows = parse_list(&out.stdout);
+    rows.retain(|r| see(r["login"].as_str().unwrap_or("")));
+    Ok(rows)
+}
+
+/// Point a login at another folder and system user.
+pub async fn assign(state: &State, login: &str, home: &str, ids: Option<(u32, u32)>) -> Res<()> {
+    let h = config(state)?;
+    if !valid_login(login) || !valid_home(home) {
+        return Err(AppError::bad("invalid FTP account"));
+    }
+    let (uid, gid) = match ids {
+        Some(i) => i,
+        None => web_ids(state).await?,
+    };
+    let args = ["usermod", login, "-f", &h.ftp_passwd, "-u", &uid.to_string(), "-g", &gid.to_string(), "-d", home].map(String::from);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = crate::model::cmd::run(&h.ftp_bin, &refs, T).await?;
+    if !out.success {
+        return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("pure-pw: {}", out.error_text())));
+    }
+    commit(state).await
 }
 
 async fn commit(state: &State) -> Res<()> {
@@ -122,11 +144,26 @@ pub async fn create(state: &State, req: FtpCreateReq) -> Res<Value> {
     }
     let home = req.home.trim_end_matches('/').to_string();
     let dir = std::path::Path::new(&home);
+    let owner = crate::model::access::sub();
+    if let Some(a) = &owner {
+        // Exactly one of the account's sites: the folder above it belongs to
+        // root, so it cannot be swapped for a link.
+        if !crate::model::isolate::roots(state, a.id)?.iter().any(|(_, r)| r.as_path() == dir) {
+            return Err(AppError::bad("choose one of your websites"));
+        }
+    }
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if crate::model::access::private_roots(state)?.iter().any(|r| real.starts_with(r) || r.starts_with(&real)) {
+        return Err(AppError::bad("this folder belongs to a private account"));
+    }
     if !dir.exists() {
         tokio::fs::create_dir_all(dir).await?;
         let _ = crate::model::cmd::run("chown", &["-R", &format!("{}:{}", h.web_user, h.web_user), &home], T).await;
     }
-    let (uid, gid) = web_ids(state).await?;
+    let (uid, gid) = match &owner {
+        Some(a) => crate::model::isolate::ensure_user(state, a.id).await?,
+        None => web_ids(state).await?,
+    };
     let input = format!("{}\n{}\n", req.password, req.password);
     let uid_s = uid.to_string();
     let gid_s = gid.to_string();
@@ -146,6 +183,7 @@ pub async fn create(state: &State, req: FtpCreateReq) -> Res<Value> {
     if !out.success {
         return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("pure-pw: {}", out.error_text())));
     }
+    crate::model::access::claim(state, "ftp", &req.login)?;
     commit(state).await?;
     Ok(json!({ "ok": true }))
 }
@@ -187,6 +225,7 @@ pub async fn delete(state: &State, login: &str) -> Res<Value> {
     if !out.success {
         return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("pure-pw: {}", out.error_text())));
     }
+    state.db.set_owner("ftp", login, None)?;
     commit(state).await?;
     Ok(json!({ "ok": true }))
 }

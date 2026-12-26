@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useApi } from '../api';
 import { fmtAgo } from '../format';
 import { href } from '../router';
-import { Button, Empty, Icon, IconButton, Skeleton } from './index';
+import { Button, Empty, Icon, IconButton, placePopover, Skeleton } from './index';
 import { ALERT_TONE, alertEvents, markAlerts, type Alert } from './shared';
 
 export function Notifications() {
@@ -24,17 +24,18 @@ export function Notifications() {
   const active = open.data?.active ?? [];
   const unread = active.filter((a) => !a.read);
   const list = [...active, ...(past.data?.alerts.filter((a) => a.resolved_at) ?? [])].slice(0, 20);
-  const place = () => {
+  const place = () => placePopover(pop.current!, (w) => {
     const b = btn.current!.getBoundingClientRect(), p = pop.current!;
     p.style.top = `${b.bottom + 4}px`;
-    p.style.left = `${Math.max(8, Math.min(b.right - p.offsetWidth, innerWidth - p.offsetWidth - 8))}px`;
-  };
+    p.style.left = `${Math.max(8, Math.min(b.right - w, innerWidth - w - 8))}px`;
+    p.style.transformOrigin = 'top right';
+  }, 'flex');
   const hide = () => pop.current?.hidePopover();
   return (
     <span className="badge-wrap">
       <button ref={btn} type="button" className="icon-btn" popoverTarget={id} aria-haspopup="dialog" aria-label={unread.length ? `Notifications, ${unread.length} unread` : 'Notifications'} title="Notifications"><Icon name="notifications" /></button>
       {unread.length > 0 && <span className="badge num" aria-hidden="true">{unread.length > 99 ? '99+' : unread.length}</span>}
-      <div ref={pop} id={id} popover="auto" className="menu notes" role="dialog" aria-label="Notifications" onToggle={(e) => { if (e.newState === 'open') { setSeen(true); place(); void reload(); if (seen) void reloadPast(); } }}>
+      <div ref={pop} id={id} popover="auto" className="menu notes" role="dialog" aria-label="Notifications" onBeforeToggle={(e) => { if (e.newState === 'open') place(); }} onToggle={(e) => { if (e.newState === 'open') { setSeen(true); void reload(); if (seen) void reloadPast(); } }}>
         <header><h2>Notifications</h2><span className="grow" />{unread.length > 0 && <Button kind="text" icon="done_all" onClick={() => markAlerts([])}>Mark all read</Button>}</header>
         <ul>
           {!open.data ? <li>{open.error ? <Empty icon="error" title="Alerts could not be loaded">{open.error}</Empty> : <Skeleton rows={3} />}</li>

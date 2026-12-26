@@ -1,11 +1,12 @@
-import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { clearCache, GET, POST, setUnauthorizedHandler, useApi } from './api';
+import { Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { can, clearCache, GET, isMember, POST, setMember, setSub, setUnauthorizedHandler, useApi, type Member } from './api';
 import { setTimezones } from './format';
 import { NAV, type NavItem } from './nav';
-import Auth from './pages/auth';
+import Auth, { FirstPassword } from './pages/auth';
 import { resolvedTheme, setPref, useMedia, usePrefs } from './prefs';
 import { go, href, onPrepare, useRoute, type Route } from './router';
 import { closeAllDialogs, Dialog, DialogHost, Empty, Icon, IconButton, MenuButton, openDialog, Skeleton, SnackHost, type IconName } from './ui';
+import type { CaptchaInfo } from './ui/captcha';
 import { Notifications } from './ui/notifications';
 import { jobEvents, openJob, type Job } from './ui/shared';
 
@@ -37,14 +38,16 @@ const PAGES: Record<string, Loader> = {
   accounts: () => import('./pages/accounts'),
   audit: () => import('./pages/audit'),
   settings: () => import('./pages/settings'),
+  home: () => import('./pages/member-home'),
 };
 /** Addresses used by earlier versions of the panel. */
 const MOVED: Record<string, string> = { plugins: '/software', apps: '/docker' };
 const LAZY = Object.fromEntries(Object.entries(PAGES).map(([k, load]) => [k, lazy(load)]));
 const FILL = new Set(['terminal', 'logs']);
-onPrepare((r: Route) => PAGES[r.parts[0] ?? '']?.() ?? Promise.resolve());
+const pageKey = (key: string) => (key === '' && isMember() ? 'home' : key);
+onPrepare((r: Route) => PAGES[pageKey(r.parts[0] ?? '')]?.() ?? Promise.resolve());
 
-export interface Health { version: string; hostname: string; docker: boolean; hosting: boolean; nginx: { running: boolean }; caddy: { running: boolean; installed: boolean; version?: string }; timezone: string; server_timezone: string }
+export interface Health { version: string; hostname: string; docker: boolean; hosting: boolean; nginx: { running: boolean }; caddy: { running: boolean; installed: boolean; version?: string }; timezone: string; server_timezone: string; account?: Member; public_ip?: string | null }
 const Session = createContext<{ health: Health; username: string; refresh: () => void }>(null!);
 export const useSession = () => useContext(Session);
 
@@ -60,24 +63,24 @@ class PageBoundary extends Component<{ children: ReactNode }, { error: Error | n
 }
 
 export default function App() {
-  const [auth, setAuth] = useState<{ has_users: boolean; authenticated: boolean; hostname?: string } | null>(null);
+  const [auth, setAuth] = useState<{ has_users: boolean; authenticated: boolean; hostname?: string; captcha?: CaptchaInfo | null; passkeys?: boolean } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const check = () => GET('auth/status').then((s) => { setFailed(null); setAuth(s); }).catch((e) => setFailed((e as Error).message));
+  const check = () => GET('auth/status').then((s) => { setFailed(null); setSub(!!s.sub); setAuth(s); }).catch((e) => setFailed((e as Error).message));
   useEffect(() => {
-    setUnauthorizedHandler(() => { closeAllDialogs(); clearCache(); setAuth((a) => (a?.authenticated ? { ...a, authenticated: false } : a)); });
+    setUnauthorizedHandler(() => { closeAllDialogs(); clearCache(); setAuth((a) => (a?.authenticated ? { ...a, authenticated: false } : a)); void check(); });
     void check();
   }, []);
   let body: ReactNode;
   if (failed && !auth) body = <div className="auth"><div className="panel"><Empty icon="error" title="The panel is not responding" action={<IconButton icon="refresh" label="Try again" onClick={check} />}>{failed}</Empty></div></div>;
   else if (!auth) body = null;
-  else if (!auth.authenticated) body = <Auth setup={!auth.has_users} hostname={auth.hostname} done={check} />;
+  else if (!auth.authenticated) body = <Auth setup={!auth.has_users} hostname={auth.hostname} captcha={auth.captcha} passkeys={auth.passkeys} done={check} />;
   else body = <Shell onLogout={check} />;
   return <>{body}<SnackHost /></>;
 }
 
 function useNav(): { label: string; items: NavItem[] }[] {
   const { health } = useSession();
-  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => (!i.caddy || !health.hosting) && (!i.hosting || health.hosting)) }));
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => (!isMember() || (i.perm !== undefined && (!i.perm || can(i.perm)))) && (!i.caddy || !health.hosting) && (!i.hosting || health.hosting)) }));
 }
 
 function Shell({ onLogout }: { onLogout: () => void }) {
@@ -85,6 +88,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const me = useApi<{ username: string }>('auth/me');
   if (!health.data || !me.data) return health.error || me.error ? <div className="auth"><div className="panel"><Empty icon="error" title="Could not load the panel" action={<IconButton icon="refresh" label="Try again" onClick={() => Promise.all([health.reload(), me.reload()])} />}>{health.error || me.error}</Empty></div></div> : null;
   setTimezones(health.data.timezone, health.data.server_timezone);
+  setMember(health.data.account ?? null);
+  if (health.data.account?.must_change) return <FirstPassword username={me.data.username} done={async () => { clearCache(); await health.reload(); onLogout(); }} />;
   return (
     <Session.Provider value={{ health: health.data, username: me.data.username, refresh: () => { void health.reload(); void me.reload(); } }}>
       <Frame onLogout={onLogout} />
@@ -109,10 +114,10 @@ function Frame({ onLogout }: { onLogout: () => void }) {
   const item = groups.flatMap((g) => g.items).find((i) => i.path === top);
   const title = item?.label ?? 'Not found';
   const detail = route.parts[1];
-  const Page = LAZY[key];
+  const Page = !isMember() || item ? LAZY[pageKey(key)] : undefined;
 
   useEffect(() => { document.title = `${detail ?? title} · ${health.hostname}`; }, [title, detail, health.hostname]);
-  useEffect(() => { main.current?.scrollTo(0, 0); }, [route.path]);
+  useLayoutEffect(() => { main.current?.scrollTo(0, 0); }, [route.path]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest?.('input,textarea,select,.cm-editor,.xterm');
@@ -127,7 +132,7 @@ function Frame({ onLogout }: { onLogout: () => void }) {
   });
   // Load the rest of the pages while idle so later navigation is instant.
   useEffect(() => {
-    const t = setTimeout(() => { for (const k of ['sites', 'site', 'files', 'docker', 'services']) void PAGES[k]!().catch(() => {}); }, 2500);
+    const t = setTimeout(() => { for (const k of isMember() ? ['sites', 'site', 'files'] : ['', 'sites', 'site', 'files', 'docker', 'services']) void PAGES[k]!().catch(() => {}); }, 2500);
     return () => clearTimeout(t);
   }, []);
 
@@ -160,21 +165,21 @@ function Frame({ onLogout }: { onLogout: () => void }) {
         <span className="grow" />
         <RunningJobs />
         {phone ? <IconButton icon="search" label="Search" onClick={search} /> : <button type="button" className="find" onClick={search}><Icon name="search" /><span className="grow">Search</span><kbd>Ctrl K</kbd></button>}
-        <Notifications />
+        {!isMember() && <Notifications />}
         {!phone && <IconButton icon={themeItem.icon} label={themeItem.label} onClick={themeItem.onClick} />}
         {!phone && <MenuButton label={`Account: ${username}`} icon="person" items={[{ label: `${username} · settings`, icon: 'settings', href: '#/settings' }, { label: 'Activity', icon: 'history', href: '#/audit' }, { label: 'Sign out', icon: 'logout', onClick: logout }]} />}
       </header>
 
       <main className="main" ref={main}>
-        <div className={FILL.has(key) ? 'page fill' : 'page'}>
-          <PageBoundary key={route.path}><Suspense fallback={<Skeleton rows={8} />}>
-            {Page ? <Page key={route.path} /> : !MOVED[key] && <Empty icon="search" title="This page does not exist" action={<a className="btn tonal" href="#/">Go to overview</a>} />}
+        <div key={route.path} className={FILL.has(key) ? 'page fill' : 'page'}>
+          <PageBoundary><Suspense fallback={<Skeleton rows={8} />}>
+            {Page ? <Page /> : !MOVED[key] && <Empty icon="search" title="This page does not exist" action={<a className="btn tonal" href="#/">Go to overview</a>} />}
           </Suspense></PageBoundary>
         </div>
       </main>
 
       <nav className="bottom" aria-label="Main">
-        {([['/', 'Home', 'home'], health.hosting ? ['/sites', 'Websites', 'web'] : ['/docker', 'Docker', 'deployed_code'], ['/files', 'Files', 'folder'], ['/terminal', 'Terminal', 'terminal']] as [string, string, IconName][]).map(([p, l, i]) => (
+        {((isMember() ? groups.flatMap((g) => g.items).slice(0, 4).map((i) => [i.path, i.path === '/' ? 'Home' : i.label, i.icon]) : [['/', 'Home', 'home'], health.hosting ? ['/sites', 'Websites', 'web'] : ['/docker', 'Docker', 'deployed_code'], ['/files', 'Files', 'folder'], ['/terminal', 'Terminal', 'terminal']]) as [string, string, IconName][]).map(([p, l, i]) => (
           <a key={p} href={href(p)} aria-current={p === top ? 'page' : undefined}><span className="pill"><Icon name={i} filled={p === top} /></span>{l}</a>
         ))}
         <button type="button" aria-haspopup="dialog" onClick={() => openDialog((close) => (
@@ -200,7 +205,7 @@ function RunningJobs() {
     return () => { jobEvents.removeEventListener('change', f); clearInterval(t); };
   }, [reload, running.length]);
   if (!running.length) return null;
-  return <span className="badge-wrap"><IconButton icon="sync" label={`${running.length} running jobs`} onClick={() => (running.length === 1 ? openJob(running[0]!) : go('/system', { tab: 'jobs' }))} /><span className="badge num" style={{ background: 'var(--md-sys-color-primary)', color: 'var(--md-sys-color-on-primary)' }}>{running.length}</span></span>;
+  return <span className="badge-wrap"><IconButton icon="sync" label={`${running.length} running jobs`} onClick={() => (running.length === 1 || isMember() ? openJob(running[0]!) : go('/system', { tab: 'jobs' }))} /><span className="badge num" style={{ background: 'var(--md-sys-color-primary)', color: 'var(--md-sys-color-on-primary)' }}>{running.length}</span></span>;
 }
 
 // ---------------- command palette ----------------
@@ -212,8 +217,8 @@ function Palette({ nav, close }: { nav: NavItem[]; close: () => void }) {
   const [text, setText] = useState('');
   const [at, setAt] = useState(0);
   const { health } = useSession();
-  const sites = useApi<{ sites: any[] }>(health.hosting ? 'sites' : null);
-  const services = useApi<{ services: any[] }>('services');
+  const sites = useApi<{ sites: any[] }>(health.hosting && can('sites.view') ? 'sites' : null);
+  const services = useApi<{ services: any[] }>(isMember() ? null : 'services');
   const containers = useApi<{ containers: any[] }>(health.docker ? 'docker/containers' : null);
   const hits: Hit[] = [
     ...nav.map((n): Hit => ({ icon: n.icon, label: n.label, words: n.words, run: () => go(n.path) })),

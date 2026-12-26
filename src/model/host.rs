@@ -237,7 +237,7 @@ pub fn signal(pid: i32, name: &str, sig: &str) -> Res<()> {
 
 // ---------------- disk ----------------
 
-pub async fn disk_usage(path: &str) -> Res<Value> {
+pub async fn disk_usage(closed: &[std::path::PathBuf], path: &str) -> Res<Value> {
     if !path.starts_with('/') {
         return Err(AppError::bad("path must be absolute"));
     }
@@ -246,6 +246,9 @@ pub async fn disk_usage(path: &str) -> Res<Value> {
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "folder not found"))?;
     if !real.is_dir() {
         return Err(AppError::bad("not a folder"));
+    }
+    if closed.iter().any(|c| real.starts_with(c)) {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "this folder belongs to a private account"));
     }
     let real = real.to_string_lossy().to_string();
     // du exits 1 when a file vanishes mid-scan; the output is still useful.

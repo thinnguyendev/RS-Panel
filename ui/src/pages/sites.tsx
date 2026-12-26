@@ -1,12 +1,12 @@
-import { DEL, enc, GET, POST, PUT, useApi } from '../api';
+import { can, DEL, enc, GET, isMember, POST, PUT, useApi } from '../api';
 import { plural } from '../format';
 import { go, useQueryState } from '../router';
 import { Banner, Button, confirm, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Status, Switch, Table, Tag, TextField, toast, Two, useForm, type FormLike } from '../ui';
-import { openLog } from '../ui/shared';
+import { handBack, openLog } from '../ui/shared';
 
 export interface Site {
   name: string; root: string; kind: 'static' | 'php' | 'proxy' | 'redirect'; proxy_target: string; php_version: string; redirect_url: string;
-  ssl: boolean; ssl_mode: string; aliases: string[]; extra: string; managed: boolean; state: 'active' | 'maintenance' | 'suspended'; maintenance_message: string; root_exists?: boolean;
+  ssl: boolean; ssl_mode: string; aliases: string[]; extra: string; managed: boolean; state: 'active' | 'maintenance' | 'suspended'; maintenance_message: string; owner?: string | null; root_exists?: boolean;
   status?: { cert: { days_left: number; issuer: string; expires: number | string; sans?: string[] } | null; cert_error?: string | null };
 }
 export const KIND: Record<Site['kind'], string> = { static: 'Static', php: 'PHP', proxy: 'Reverse proxy', redirect: 'Redirect' };
@@ -39,9 +39,9 @@ export function SiteFields({ f }: { f: FormLike }) {
   return (
     <>
       <Select label="Type" {...f.bind('kind')} options={Object.entries(KIND)} />
-      {(kind === 'static' || kind === 'php') && <TextField label="Document root" mono placeholder="Default folder for this domain" {...f.bind('root')} />}
+      {(kind === 'static' || kind === 'php') && !isMember() && <TextField label="Document root" mono placeholder="Default folder for this domain" {...f.bind('root')} />}
       {kind === 'php' && <PhpSelect f={f} />}
-      {kind === 'proxy' && <TextField label="Proxy target" mono placeholder="127.0.0.1:3000" required {...f.bind('proxy_target')} />}
+      {kind === 'proxy' && <TextField label="Proxy target" mono placeholder="127.0.0.1:3000" required hint={isMember() ? 'A port that one of your containers publishes.' : undefined} {...f.bind('proxy_target')} />}
       {kind === 'redirect' && <TextField label="Redirect to" mono placeholder="https://example.com" required {...f.bind('redirect_url')} />}
     </>
   );
@@ -63,7 +63,7 @@ function CreateSite({ close, done }: { close: () => void; done: () => Promise<vo
         <TextField label="Aliases" mono placeholder="www.example.com" wide hint="Separate several names with a comma or space." {...f.bind('aliases')} />
         <SiteFields f={f} />
       </FormGrid>
-      <Switch label="Use HTTPS (you issue the certificate next)" {...f.check('ssl')} />
+      {isMember() ? <p className="muted small">Issue a certificate under HTTPS after the domain points at this server.</p> : <Switch label="Use HTTPS (you issue the certificate next)" {...f.check('ssl')} />}
     </FormDialog>
   );
 }
@@ -72,7 +72,7 @@ export async function deleteSite(s: Site, done: () => void) {
   openDialog((close) => <DeleteSite s={s} close={close} done={done} />);
 }
 function DeleteSite({ s, close, done }: { s: Site; close: () => void; done: () => void }) {
-  const f = useForm({ files: false, typed: '' });
+  const f = useForm({ files: isMember(), typed: '' });
   return (
     <FormDialog size="small" title={`Delete ${s.name}?`} submit={f.v.files ? 'Delete website and files' : 'Delete website'} danger close={close} disabled={f.v.typed.trim() !== s.name} onSubmit={async () => {
       await DEL(`sites/${enc(s.name)}?delete_files=${f.v.files}`);
@@ -80,7 +80,7 @@ function DeleteSite({ s, close, done }: { s: Site; close: () => void; done: () =
       done();
     }}>
       <p>The site stops being served at once. Its Nginx configuration is backed up first.</p>
-      <Switch label="Also delete the document root" {...f.check('files')} />
+      {!isMember() && <Switch label="Also delete the document root" {...f.check('files')} />}
       {f.v.files && <Banner tone="bad"><span className="mono">{s.root}</span> and everything in it will be removed permanently.</Banner>}
       <TextField label={`Type ${s.name} to confirm`} mono {...f.bind('typed')} />
     </FormDialog>
@@ -101,17 +101,18 @@ export default function Sites() {
   return (
     <Panel title="Websites" meta={q.data && plural(q.data.sites.length, 'site')} actions={<>
       <Search value={find} onChange={setFind} />
-      <IconButton icon="task_alt" label="Test Nginx configuration" onClick={async () => { const r = await GET('nginx/status'); if (!r.test_ok) throw new Error(r.test_output || 'Nginx configuration test failed'); toast('Nginx configuration is valid'); }} />
-      <Button icon="add" kind="filled" onClick={create}>New website</Button>
+      {!isMember() && <IconButton icon="task_alt" label="Test Nginx configuration" onClick={async () => { const r = await GET('nginx/status'); if (!r.test_ok) throw new Error(r.test_output || 'Nginx configuration test failed'); toast('Nginx configuration is valid'); }} />}
+      {can('sites.create') && <Button icon="add" kind="filled" onClick={create}>New website</Button>}
     </>}>
       <Load q={q}>{(d) => (
         <Table rows={d.sites} id={(s) => s.name} sort={[0, 1]} filter={[find, (s) => `${s.name} ${s.aliases.join(' ')} ${KIND[s.kind]} ${target(s)}`]} onOpen={(s) => go(`/site/${enc(s.name)}`)}
-          empty={<Empty icon="web" title="No websites yet" action={<Button kind="tonal" onClick={create}>New website</Button>}>Serve a folder, a PHP app or proxy to a local port.</Empty>}
+          empty={<Empty icon="web" title="No websites yet" action={can('sites.create') && <Button kind="tonal" onClick={create}>New website</Button>}>Serve a folder, a PHP app or proxy to a local port.</Empty>}
           columns={[
             { head: 'Domain', sort: (s) => s.name, cell: (s) => <Two a={s.name} b={s.aliases.join(', ')} /> },
             { head: 'Status', sort: (s) => s.state, cell: (s) => <SiteState s={s} /> },
             { head: 'Type', sort: (s) => s.kind, cell: (s) => KIND[s.kind] },
             { head: 'Target', grow: true, cell: (s) => <span className="mono">{target(s)}</span> },
+            ...(d.sites.some((s) => s.owner) && !isMember() ? [{ head: 'Owner', sort: (s: Site) => s.owner ?? '', cell: (s: Site) => (s.owner ? <Tag tone="info">{s.owner}</Tag> : 'Administrators') }] : []),
             { head: 'Certificate', sort: (s) => s.status?.cert?.days_left ?? -1, cell: (s) => <CertTag site={s} /> },
           ]}
           actions={(s) => [
@@ -119,8 +120,9 @@ export default function Sites() {
             { label: 'Settings', icon: 'settings', onClick: () => go(`/site/${enc(s.name)}`) },
             { label: 'Access log', icon: 'receipt_long', onClick: () => siteLog(s.name) },
             { label: 'Error log', icon: 'warning', onClick: () => siteLog(s.name, true) },
-            { label: s.state === 'active' ? 'Pause' : 'Resume', icon: s.state === 'active' ? 'pause' : 'play_arrow', onClick: () => pause(s) },
-            { label: 'Delete', icon: 'delete', danger: true, onClick: () => deleteSite(s, q.reload) },
+            !isMember() && { label: s.state === 'active' ? 'Pause' : 'Resume', icon: s.state === 'active' ? 'pause' : 'play_arrow', onClick: () => pause(s) },
+            handBack('site', s.name, q.reload),
+            can('sites.delete') && { label: 'Delete', icon: 'delete', danger: true, onClick: () => deleteSite(s, q.reload) },
           ]} />
       )}</Load>
     </Panel>

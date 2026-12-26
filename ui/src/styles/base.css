@@ -118,22 +118,15 @@ svg { display: block; }
 .cols { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--min, 380px)), 1fr)); align-items: start; }
 .narrow { max-inline-size: 840px; }
 
-/* route changes: fade-through between sections, shared axis for drill-down */
-/* The snapshots sit above the page; let clicks through while they fade. */
-::view-transition { pointer-events: none; }
-.page { view-transition-name: page; }
-::view-transition-group(root), ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-::view-transition-old(root) { display: none; }
-::view-transition-group(page) { animation: none; }
-::view-transition-old(page) { animation: page-out 90ms var(--md-sys-motion-easing-standard-accelerate) both; }
-::view-transition-new(page) { animation: page-in 210ms 60ms var(--md-sys-motion-easing-emphasized-decelerate) both; }
-[data-nav='forward'] { --from: 24px; --to: -24px; }
-[data-nav='back'] { --from: -24px; --to: 24px; }
-@keyframes page-out { to { opacity: 0; transform: translateX(var(--to, 0)); } }
-@keyframes page-in { from { opacity: 0; transform: translateX(var(--from, 0)) translateY(var(--rise, 0)); } }
-[data-nav='top'] { --rise: 8px; }
+/* Route changes: only the incoming page moves, inside the scroll area, so the
+   bars and any closing sheet stay live and are never painted over. */
+.page { animation: page-in 240ms var(--md-sys-motion-easing-emphasized-decelerate); }
+.page.fill { --rise: 0px; }
+@keyframes page-in { from { opacity: 0; transform: translate(var(--from, 0px), var(--rise, 8px)); } }
+[data-nav='forward'] { --from: 24px; --rise: 0px; }
+[data-nav='back'] { --from: -24px; --rise: 0px; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(page), ::view-transition-new(page) { animation: none; }
+  .page { animation: none; }
 }

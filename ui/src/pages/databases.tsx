@@ -1,8 +1,10 @@
-import { DEL, enc, POST, PUT, useApi } from '../api';
+import { can, DEL, enc, isMember, POST, PUT, useApi } from '../api';
 import { fmtAgo, fmtBytes, fmtNum, plural } from '../format';
 import { useQueryState } from '../router';
 import { Banner, Button, confirm, CopyButton, Dialog, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Table, Tabs, Tag, TextField, toast, useForm, type FormLike } from '../ui';
-import { randomPassword, startJob } from '../ui/shared';
+import { handBack, randomPassword, startJob } from '../ui/shared';
+
+const dumpsPath = () => (isMember() ? (can('backups.view') ? 'backups' : null) : 'databases/backups');
 
 type Engine = 'mysql' | 'postgres';
 const NAME: Record<Engine, string> = { mysql: 'MySQL / MariaDB', postgres: 'PostgreSQL' };
@@ -16,7 +18,7 @@ function Create({ engine, close, done }: { engine: Engine; close: () => void; do
     <FormDialog title={`New ${NAME[engine]} database`} submit="Create database" close={close} onSubmit={async () => { await POST(`databases/${engine}`, { name: f.v.name.trim(), user: f.v.user.trim(), password: f.v.user.trim() ? f.v.password : '' }); toast('Database created'); void done(); }}>
       <FormGrid>
         <TextField label="Database name" mono required autoFocus {...f.bind('name')} />
-        <TextField label="User (optional)" mono placeholder="Gets full access" {...f.bind('user')} />
+        <TextField label={isMember() ? 'User' : 'User (optional)'} required={isMember()} mono placeholder="Gets full access" {...f.bind('user')} />
         {f.v.user && <PasswordField f={f} />}
       </FormGrid>
       {f.v.user && <Banner tone="info">Copy the password now. It is not shown again.</Banner>}
@@ -28,7 +30,7 @@ function UserPassword({ engine, u, close }: { engine: Engine; u: any; close: () 
   return <FormDialog size="small" title={`New password for ${u.user}`} submit="Change password" close={close} onSubmit={async () => { await PUT(`db-users/${engine}`, { user: u.user, host: u.host ?? '', password: f.v.password }); toast('Password changed'); }}><PasswordField f={f} /><Banner tone="info">Apps that use this account need the new password.</Banner></FormDialog>;
 }
 function Restore({ engine, name, close }: { engine: Engine; name: string; close: () => void }) {
-  const q = useApi<{ backups: any[] }>('databases/backups');
+  const q = useApi<{ backups: any[] }>(dumpsPath());
   const f = useForm({ file: '' });
   const dumps = q.data?.backups.filter((b) => b.name.endsWith('.sql')) ?? [];
   return (
@@ -49,7 +51,7 @@ function Tables({ engine, name, close }: { engine: Engine; name: string; close: 
 
 export default function Databases() {
   const q = useApi('databases');
-  const backups = useApi<{ backups: any[] }>('databases/backups');
+  const backups = useApi<{ backups: any[] }>(dumpsPath());
   const [engine, setEngine] = useQueryState<Engine>('engine', 'mysql');
   const [find, setFind] = useQueryState('q', '');
   const newDb = () => openDialog((close) => <Create engine={engine} close={close} done={q.reload} />);
@@ -60,16 +62,17 @@ export default function Databases() {
       <Tabs value={engine} onChange={setEngine} items={(['mysql', 'postgres'] as Engine[]).map((e) => ({ id: e, label: NAME[e], count: q.data?.[e]?.databases?.length }))} />
       <Load q={q}>{() => !d?.available ? <Empty icon="database" title={`${NAME[engine]} is not available`}>{d?.error || 'It is not installed, not running or its credentials are missing from the panel configuration.'}</Empty> : (
         <div className="cols" style={{ '--min': '440px' } as object}>
-          <Panel title="Databases" actions={<><Search value={find} onChange={setFind} /><Button icon="add" kind="filled" onClick={newDb}>New database</Button></>}>
-            <Table rows={d.databases as any[]} id={(x) => x.name} sort={[0, 1]} filter={[find, (x) => x.name]} onOpen={(x) => { openDialog((close) => <Tables engine={engine} name={x.name} close={close} />); }} empty={<Empty icon="database" title="No databases yet" action={<Button kind="tonal" onClick={newDb}>New database</Button>} />} columns={[
+          <Panel title="Databases" actions={<><Search value={find} onChange={setFind} />{can('db.create') && <Button icon="add" kind="filled" onClick={newDb}>New database</Button>}</>}>
+            <Table rows={d.databases as any[]} id={(x) => x.name} sort={[0, 1]} filter={[find, (x) => x.name]} onOpen={(x) => { openDialog((close) => <Tables engine={engine} name={x.name} close={close} />); }} empty={<Empty icon="database" title="No databases yet" action={can('db.create') && <Button kind="tonal" onClick={newDb}>New database</Button>} />} columns={[
               { head: 'Name', grow: true, sort: (x) => x.name, cell: (x) => x.name },
               { head: 'Size', end: true, sort: (x) => x.size ?? 0, cell: (x) => fmtBytes(x.size) },
               { head: 'Last backup', cell: (x) => { const b = last(x.name); return b ? <span className="nowrap">{fmtAgo(b.modified)}</span> : <Tag tone="warn">none</Tag>; } },
             ]} actions={(x) => [
-              { label: 'Back up now', icon: 'cloud_upload', main: true, onClick: async () => { await POST(`databases/${engine}/${enc(x.name)}/backup`); toast('Backup created'); await backups.reload(); } },
+              can('backups.create') && { label: 'Back up now', icon: 'cloud_upload', main: true, onClick: async () => { await POST(`databases/${engine}/${enc(x.name)}/backup`); toast('Backup created'); await backups.reload(); } },
               { label: 'Tables', icon: 'layers', onClick: () => { openDialog((close) => <Tables engine={engine} name={x.name} close={close} />); } },
-              { label: 'Restore from dump', icon: 'settings_backup_restore', onClick: () => { openDialog((close) => <Restore engine={engine} name={x.name} close={close} />); } },
-              { label: 'Delete', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Delete database ${x.name}?`, body: 'All its tables and data are removed permanently. Back it up first if you may need it.', action: 'Delete database', danger: true, type: x.name })) { await DEL(`databases/${engine}/${enc(x.name)}`); toast('Database deleted'); await q.reload(); } } },
+              can('db.restore') && !(isMember() && engine === 'postgres') && { label: 'Restore from dump', icon: 'settings_backup_restore', onClick: () => { openDialog((close) => <Restore engine={engine} name={x.name} close={close} />); } },
+              handBack(engine, x.name, q.reload),
+              can('db.delete') && { label: 'Delete', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Delete database ${x.name}?`, body: 'All its tables and data are removed permanently. Back it up first if you may need it.', action: 'Delete database', danger: true, type: x.name })) { await DEL(`databases/${engine}/${enc(x.name)}`); toast('Database deleted'); await q.reload(); } } },
             ]} />
           </Panel>
           <Panel title="Users">
@@ -77,8 +80,8 @@ export default function Databases() {
               { head: 'User', grow: true, cell: (u) => u.user },
               ...(engine === 'mysql' ? [{ head: 'Host', cell: (u: any) => <span className="mono">{u.host}</span> }] : []),
             ]} actions={(u) => [
-              { label: 'Change password', icon: 'key', main: true, onClick: () => { openDialog((close) => <UserPassword engine={engine} u={u} close={close} />); } },
-              { label: 'Delete user', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Delete user ${u.user}?`, body: 'Apps that sign in with this account stop working. Databases are kept.', action: 'Delete user', danger: true })) { await DEL(`db-users/${engine}`, { user: u.user, host: u.host ?? '' }); toast('User deleted'); await q.reload(); } } },
+              can('db.create') && { label: 'Change password', icon: 'key', main: true, onClick: () => { openDialog((close) => <UserPassword engine={engine} u={u} close={close} />); } },
+              !isMember() && { label: 'Delete user', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Delete user ${u.user}?`, body: 'Apps that sign in with this account stop working. Databases are kept.', action: 'Delete user', danger: true })) { await DEL(`db-users/${engine}`, { user: u.user, host: u.host ?? '' }); toast('User deleted'); await q.reload(); } } },
             ]} />
           </Panel>
         </div>

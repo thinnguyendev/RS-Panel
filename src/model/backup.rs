@@ -134,6 +134,7 @@ pub async fn create(state: &State, include_config: bool) -> Res<Value> {
 /// database page. Only regular files inside the backups directory are shown.
 pub async fn list(state: &State) -> Res<Vec<BackupEntry>> {
     let dir = backups_dir(state);
+    let see = crate::model::access::scope(state, "backup")?;
     let mut out = Vec::new();
     let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
         return Ok(out);
@@ -150,6 +151,9 @@ pub async fn list(state: &State) -> Res<Vec<BackupEntry>> {
             continue;
         }
         let kind = classify(&name);
+        if !see(&name) {
+            continue;
+        }
         if !(name.ends_with(".tar.gz") || name.ends_with(".sql")) {
             continue;
         }
@@ -169,6 +173,7 @@ pub fn resolve(state: &State, name: &str) -> Res<PathBuf> {
     if !valid_backup_name(name) && !is_sql_dump(name) {
         return Err(AppError::bad("invalid backup name"));
     }
+    crate::model::access::require(state, "backup", name)?;
     // The name is a single component; combine it and verify the result stays
     // in the backups directory (the absolute root prefix is expected here).
     let dir = backups_dir(state);
@@ -192,6 +197,12 @@ fn is_sql_dump(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, _ if c == '.' || c == '-' || c == '_'))
 }
 
+/// Remove a backup file and the note about its owner.
+pub async fn remove_file(state: &State, name: &str) -> Res<()> {
+    tokio::fs::remove_file(backups_dir(state).join(name)).await?;
+    state.db.set_owner("backup", name, None)
+}
+
 /// Delete one backup file by name.
 pub async fn delete(state: &State, name: &str) -> Res<Value> {
     let path = resolve(state, name)?;
@@ -201,7 +212,7 @@ pub async fn delete(state: &State, name: &str) -> Res<Value> {
             "backup not found",
         ));
     }
-    tokio::fs::remove_file(&path).await?;
+    remove_file(state, name).await?;
     Ok(json!({ "ok": true }))
 }
 
@@ -312,10 +323,16 @@ pub async fn restore_site(state: &State, user: &str, name: &str, site: &str) -> 
         .await
         .map_err(|_| AppError::new(axum::http::StatusCode::NOT_FOUND, "backup not found"))?;
     let site = crate::model::hosting::get_site(state, site)?;
+    let unpack = match crate::model::access::owner(state, "site", &site.name) {
+        // The account controls this folder: unpack without root.
+        Some((id, _)) => {
+            let (uid, gid) = crate::model::isolate::ensure_user(state, id).await?;
+            format!("umask 027 && setpriv --reuid={uid} --regid={gid} --clear-groups tar -xzf - -C {root} < {file}", root = sq(&site.root), file = sq(&path.to_string_lossy()))
+        }
+        None => format!("mkdir -p {root} && tar -xpzf {file} -C {root}", root = sq(&site.root), file = sq(&path.to_string_lossy())),
+    };
     let script = format!(
-        "mkdir -p {root} && tar -xpzf {file} -C {root} && echo {done}",
-        root = sq(&site.root),
-        file = sq(&path.to_string_lossy()),
+        "{unpack} && echo {done}",
         done = sq(&format!("Restored into {}", site.root)),
     );
     crate::model::jobs::start(state, "restore", &format!("Restore files of {}", site.name), user, &script).await

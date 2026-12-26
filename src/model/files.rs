@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::model::config::State;
 use crate::model::err::{AppError, Res};
@@ -16,32 +17,72 @@ pub struct FileEntry {
     pub symlink: bool,
 }
 
-fn root_of(state: &State) -> PathBuf {
-    PathBuf::from(&state.cfg.files_root)
+/// What one request may reach.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Fs {
+    pub root: PathBuf,
+    /// For a sub account: its own sites, shown as folders of the top level.
+    /// Nothing outside of them can be opened.
+    pub mounts: Option<Vec<(String, PathBuf)>>,
+    /// Folders that must stay closed (private accounts).
+    pub deny: Vec<PathBuf>,
+}
+
+impl Fs {
+    pub fn for_request(state: &State) -> Res<Fs> {
+        let root = PathBuf::from(root(state));
+        let mut fs = Fs { root, mounts: None, deny: crate::model::access::private_roots(state)? };
+        if let Some(a) = crate::model::access::sub() {
+            fs.mounts = Some(crate::model::isolate::roots(state, a.id)?);
+        }
+        Ok(fs)
+    }
+
+    fn denied(&self, path: &Path) -> bool {
+        self.deny.iter().any(|d| path.starts_with(d))
+    }
+
+    /// For actions on a whole tree: nothing closed may be inside it.
+    fn whole(&self, path: &Path) -> Res<()> {
+        if self.deny.iter().any(|d| d.starts_with(path)) {
+            return Err(AppError::bad("this folder contains files of a private account"));
+        }
+        Ok(())
+    }
 }
 
 /// The managed root as the browser should display it.
 pub fn root(state: &State) -> String {
-    root_of(state).to_string_lossy().to_string()
+    if crate::model::rootmode::load(state).files {
+        return "/".into();
+    }
+    state.cfg.files_root.clone()
 }
 
 /// Join a user-supplied relative path to the configured root and guarantee the
 /// result stays inside it (defeats `..`, absolute paths and symlink escapes).
-pub fn resolve(state: &State, rel: &str) -> Res<(PathBuf, PathBuf)> {
-    let root = root_of(state);
-    if !root.exists() {
-        return Err(AppError::bad(format!(
-            "files root {} does not exist",
-            root.display()
-        )));
-    }
-    let root_canon = root
-        .canonicalize()
-        .map_err(|e| AppError::bad(format!("files root: {e}")))?;
-    let trimmed = rel.trim_start_matches('/');
+/// Returns the folder that contains it all and the resolved path.
+pub fn resolve(fs: &Fs, rel: &str) -> Res<(PathBuf, PathBuf)> {
+    let mut trimmed = rel.trim_start_matches('/');
     if trimmed.split('/').any(|c| c == "..") {
         return Err(AppError::bad("path traversal is not allowed"));
     }
+    let root = match &fs.mounts {
+        None => fs.root.clone(),
+        Some(mounts) => {
+            let (first, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+            trimmed = rest.trim_start_matches('/');
+            mounts
+                .iter()
+                .find(|(n, _)| n == first)
+                .map(|(_, p)| p.clone())
+                .ok_or_else(|| AppError::bad("open one of your websites first"))?
+        }
+    };
+    if !root.exists() {
+        return Err(AppError::bad(format!("the folder {} does not exist", root.display())));
+    }
+    let root_canon = root.canonicalize().map_err(|e| AppError::bad(format!("files root: {e}")))?;
     let candidate = root_canon.join(trimmed);
     // For non-existent paths (create/upload), canonicalize the deepest existing parent.
     let canon = if candidate.exists() {
@@ -68,17 +109,89 @@ pub fn resolve(state: &State, rel: &str) -> Res<(PathBuf, PathBuf)> {
     if !canon.starts_with(&root_canon) {
         return Err(AppError::bad("path is outside the managed root"));
     }
+    if fs.denied(&canon) {
+        return Err(AppError::new(axum::http::StatusCode::FORBIDDEN, "this folder belongs to a private account"));
+    }
     Ok((root_canon, canon))
 }
 
-pub async fn list(state: &State, rel: &str) -> Res<Vec<FileEntry>> {
-    let (_, dir) = resolve(state, rel)?;
+/// Every file operation of the API. Sub accounts run it in a separate process
+/// under their own Linux user, so the kernel enforces the limits as well.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Op {
+    List { path: String },
+    Tree { path: String },
+    Read { path: String },
+    Write { path: String, content: String, create_only: bool },
+    Mkdir { path: String },
+    Delete { path: String },
+    Rename { from: String, to: String },
+    Chmod { path: String, mode: u32 },
+    Copy { from: String, to: String },
+    Archive { paths: Vec<String>, dest: String },
+    Extract { path: String, dest: String },
+    /// Size of a file about to be sent.
+    Stat { path: String },
+}
+
+pub async fn exec(state: &State, op: Op) -> Res<Value> {
+    let fs = Fs::for_request(state)?;
+    match crate::model::access::sub() {
+        Some(a) => crate::model::isolate::file_op(state, &a, &fs, &op).await,
+        None => run(&fs, op).await,
+    }
+}
+
+pub async fn run(fs: &Fs, op: Op) -> Res<Value> {
+    let ok = json!({ "ok": true });
+    Ok(match op {
+        Op::List { path } => json!({ "path": path, "root": if fs.mounts.is_some() { String::new() } else { fs.root.to_string_lossy().trim_end_matches('/').to_string() }, "entries": list(fs, &path).await? }),
+        Op::Tree { path } => json!({ "path": path, "entries": tree(fs, &path, 3).await? }),
+        Op::Read { path } => {
+            let data = read_file(fs, &path, 2 * 1024 * 1024).await?;
+            json!({ "path": path, "content": String::from_utf8_lossy(&data), "binary": std::str::from_utf8(&data).is_err() })
+        }
+        Op::Write { path, content, create_only } => write_file(fs, &path, content.as_bytes(), create_only).await.map(|_| ok)?,
+        Op::Mkdir { path } => mkdir(fs, &path).await.map(|_| ok)?,
+        Op::Delete { path } => delete(fs, &path).await.map(|_| ok)?,
+        Op::Rename { from, to } => rename(fs, &from, &to).await.map(|_| ok)?,
+        Op::Chmod { path, mode } => chmod(fs, &path, mode).await.map(|_| ok)?,
+        Op::Copy { from, to } => copy_path(fs, &from, &to).await.map(|_| ok)?,
+        Op::Archive { paths, dest } => json!({ "ok": true, "path": archive(fs, &paths, &dest).await? }),
+        Op::Extract { path, dest } => json!({ "ok": true, "path": extract(fs, &path, &dest).await? }),
+        Op::Stat { path } => {
+            let (_, p) = resolve(fs, &path)?;
+            let m = tokio::fs::metadata(&p).await.map_err(|_| AppError::new(axum::http::StatusCode::NOT_FOUND, "file not found"))?;
+            if !m.is_file() {
+                return Err(AppError::bad("not a file"));
+            }
+            json!({ "size": m.len() })
+        }
+    })
+}
+
+pub async fn list(fs: &Fs, rel: &str) -> Res<Vec<FileEntry>> {
+    if let (Some(mounts), true) = (&fs.mounts, rel.trim_matches('/').is_empty()) {
+        return Ok(mounts
+            .iter()
+            .map(|(n, p)| {
+                let at = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+                let modified = at.and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                FileEntry { name: n.clone(), path: n.clone(), is_dir: true, size: 0, modified, mode: 0o755, symlink: false }
+            })
+            .collect());
+    }
+    let (_, dir) = resolve(fs, rel)?;
     if !dir.is_dir() {
         return Err(AppError::bad("not a directory"));
     }
     let mut rd = tokio::fs::read_dir(&dir).await?;
     let mut out = Vec::new();
     while let Some(ent) = rd.next_entry().await? {
+        if fs.denied(&ent.path()) {
+            continue;
+        }
         let ft = ent.file_type().await?;
         let meta = match tokio::fs::symlink_metadata(ent.path()).await {
             Ok(m) => m,
@@ -124,8 +237,8 @@ fn rel_join(base: &str, name: &str) -> String {
     }
 }
 
-pub async fn read_file(state: &State, rel: &str, max_bytes: u64) -> Res<Vec<u8>> {
-    let (_, path) = resolve(state, rel)?;
+pub async fn read_file(fs: &Fs, rel: &str, max_bytes: u64) -> Res<Vec<u8>> {
+    let (_, path) = resolve(fs, rel)?;
     let meta = tokio::fs::metadata(&path).await?;
     if meta.is_dir() {
         return Err(AppError::bad("is a directory"));
@@ -140,8 +253,8 @@ pub async fn read_file(state: &State, rel: &str, max_bytes: u64) -> Res<Vec<u8>>
     Ok(tokio::fs::read(&path).await?)
 }
 
-pub async fn write_file(state: &State, rel: &str, data: &[u8], create_only: bool) -> Res<()> {
-    let (_, path) = resolve(state, rel)?;
+pub async fn write_file(fs: &Fs, rel: &str, data: &[u8], create_only: bool) -> Res<()> {
+    let (_, path) = resolve(fs, rel)?;
     if path.is_dir() {
         return Err(AppError::bad("is a directory"));
     }
@@ -155,17 +268,18 @@ pub async fn write_file(state: &State, rel: &str, data: &[u8], create_only: bool
     Ok(())
 }
 
-pub async fn mkdir(state: &State, rel: &str) -> Res<()> {
-    let (_, path) = resolve(state, rel)?;
+pub async fn mkdir(fs: &Fs, rel: &str) -> Res<()> {
+    let (_, path) = resolve(fs, rel)?;
     tokio::fs::create_dir_all(&path).await?;
     Ok(())
 }
 
-pub async fn delete(state: &State, rel: &str) -> Res<()> {
-    let (root, path) = resolve(state, rel)?;
+pub async fn delete(fs: &Fs, rel: &str) -> Res<()> {
+    let (root, path) = resolve(fs, rel)?;
     if path == root {
         return Err(AppError::bad("refusing to delete the root directory"));
     }
+    fs.whole(&path)?;
     let meta = tokio::fs::symlink_metadata(&path).await?;
     if meta.is_dir() {
         tokio::fs::remove_dir_all(&path).await?;
@@ -175,12 +289,13 @@ pub async fn delete(state: &State, rel: &str) -> Res<()> {
     Ok(())
 }
 
-pub async fn rename(state: &State, rel: &str, to_rel: &str) -> Res<()> {
-    let (root, from) = resolve(state, rel)?;
-    let (_, to) = resolve(state, to_rel)?;
+pub async fn rename(fs: &Fs, rel: &str, to_rel: &str) -> Res<()> {
+    let (root, from) = resolve(fs, rel)?;
+    let (_, to) = resolve(fs, to_rel)?;
     if from == root || to == root {
         return Err(AppError::bad("cannot rename the root directory"));
     }
+    fs.whole(&from)?;
     if to.exists() {
         return Err(AppError::bad("destination already exists"));
     }
@@ -191,11 +306,11 @@ pub async fn rename(state: &State, rel: &str, to_rel: &str) -> Res<()> {
     Ok(())
 }
 
-pub async fn chmod(state: &State, rel: &str, mode: u32) -> Res<()> {
+pub async fn chmod(fs: &Fs, rel: &str, mode: u32) -> Res<()> {
     if mode > 0o7777 {
         return Err(AppError::bad("invalid mode"));
     }
-    let (_, path) = resolve(state, rel)?;
+    let (_, path) = resolve(fs, rel)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -206,11 +321,15 @@ pub async fn chmod(state: &State, rel: &str, mode: u32) -> Res<()> {
     Ok(())
 }
 
-pub async fn copy_path(state: &State, from_rel: &str, to_rel: &str) -> Res<()> {
-    let (_, from) = resolve(state, from_rel)?;
-    let (_, to) = resolve(state, to_rel)?;
+pub async fn copy_path(fs: &Fs, from_rel: &str, to_rel: &str) -> Res<()> {
+    let (_, from) = resolve(fs, from_rel)?;
+    let (_, to) = resolve(fs, to_rel)?;
+    fs.whole(&from)?;
     if to.exists() {
         return Err(AppError::bad("destination already exists"));
+    }
+    if from.is_dir() && to.starts_with(&from) {
+        return Err(AppError::bad("a folder cannot be copied into itself"));
     }
     if from.is_dir() {
         copy_dir(&from, &to).await?;
@@ -247,14 +366,15 @@ fn copy_dir<'a>(
     })
 }
 
-pub async fn tree(state: &State, rel: &str, max_depth: usize) -> Res<Vec<FileEntry>> {
-    let (_, dir) = resolve(state, rel)?;
+pub async fn tree(fs: &Fs, rel: &str, max_depth: usize) -> Res<Vec<FileEntry>> {
+    let (_, dir) = resolve(fs, rel)?;
     let mut out = Vec::new();
-    collect(&dir, rel, 0, max_depth, &mut out).await?;
+    collect(fs, &dir, rel, 0, max_depth, &mut out).await?;
     Ok(out)
 }
 
 fn collect<'a>(
+    fs: &'a Fs,
     dir: &'a Path,
     rel: &'a str,
     depth: usize,
@@ -267,6 +387,9 @@ fn collect<'a>(
         }
         let mut rd = tokio::fs::read_dir(dir).await?;
         while let Some(ent) = rd.next_entry().await? {
+            if fs.denied(&ent.path()) {
+                continue;
+            }
             let ft = ent.file_type().await?;
             let name = ent.file_name().to_string_lossy().to_string();
             let meta = ent.metadata().await?;
@@ -281,7 +404,7 @@ fn collect<'a>(
                 symlink: ft.is_symlink(),
             });
             if ft.is_dir() && depth < max_depth && name != ".git" && name != "node_modules" {
-                collect(&ent.path(), &path, depth + 1, max_depth, out).await?;
+                collect(fs, &ent.path(), &path, depth + 1, max_depth, out).await?;
             }
         }
         Ok(())
@@ -291,63 +414,58 @@ fn collect<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::sync::Arc;
 
-    /// A throwaway state whose files root is a fresh temp directory.
-    fn temp_state(name: &str) -> (State, PathBuf) {
-        // reqwest's rustls backend needs a process-wide provider, which main
-        // installs at startup; tests install it themselves.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+    fn temp_fs(name: &str) -> (Fs, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rspanel-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let data_dir = dir.join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        let mut cfg: crate::model::config::Config =
-            serde_json::from_value(serde_json::json!({})).unwrap();
-        cfg.files_root = dir.join("root").to_string_lossy().to_string();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        std::fs::create_dir_all(&cfg.files_root).unwrap();
-        let state = Arc::new(crate::model::config::AppState {
-            db: crate::model::db::Db::open(&data_dir.join("rspanel.sqlite")).unwrap(),
-            cfg,
-            start: std::time::Instant::now(),
-            docker: reqwest::Client::new(),
-            http: reqwest::Client::new(),
-            sessions: crate::model::auth::SessionStore::new(),
-            terminal_user: None,
-            sampler: std::sync::Mutex::new(crate::model::sysmon::Sampler::new()),
-        });
-        (state, dir)
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        (Fs { root: dir.join("root"), ..Default::default() }, dir)
+    }
+
+    #[tokio::test]
+    async fn mounts_and_closed_folders() {
+        let (mut fs, dir) = temp_fs("mounts");
+        for d in ["root/a", "root/b/x"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let b = dir.join("root/b").canonicalize().unwrap();
+        // An administrator does not see or touch a private site.
+        fs.deny = vec![b.clone()];
+        assert_eq!(list(&fs, "").await.unwrap().len(), 1);
+        assert!(resolve(&fs, "b/x").is_err());
+        assert!(fs.whole(&dir.join("root").canonicalize().unwrap()).is_err());
+        std::os::unix::fs::symlink(&b, dir.join("root/a/link")).unwrap();
+        assert!(resolve(&fs, "a/link/x").is_err());
+        // A sub account sees its own sites only.
+        let own = Fs { root: "/".into(), mounts: Some(vec![("b.com".into(), b.clone())]), deny: vec![] };
+        assert_eq!(list(&own, "").await.unwrap()[0].name, "b.com");
+        assert_eq!(resolve(&own, "b.com/x").unwrap().1, b.join("x"));
+        assert!(resolve(&own, "a").is_err() && resolve(&own, "").is_err() && resolve(&own, "b.com/../a").is_err());
+        std::os::unix::fs::symlink(dir.join("root/a"), b.join("out")).unwrap();
+        assert!(resolve(&own, "b.com/out").is_err());
+        assert!(delete(&own, "b.com").await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn resolve_blocks_traversal() {
-        let (state, dir) = temp_state("traversal");
-        assert!(resolve(&state, "../etc/passwd").is_err());
-        assert!(resolve(&state, "a/../../etc").is_err());
+        let (fs, dir) = temp_fs("traversal");
+        assert!(resolve(&fs, "../etc/passwd").is_err());
+        assert!(resolve(&fs, "a/../../etc").is_err());
         // A normal nested path resolves inside the root.
-        let (root, p) = resolve(&state, "a/b.txt").unwrap();
+        let (root, p) = resolve(&fs, "a/b.txt").unwrap();
         assert_eq!(root, dir.join("root").canonicalize().unwrap());
         assert!(p.starts_with(&root));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn root_is_reported_as_configured() {
-        let (state, dir) = temp_state("root");
-        assert_eq!(root(&state), dir.join("root").to_string_lossy());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[tokio::test]
     async fn create_only_refuses_existing_file() {
-        let (state, dir) = temp_state("create-only");
-        write_file(&state, "a.txt", b"one", false).await.unwrap();
-        assert!(write_file(&state, "a.txt", b"two", true).await.is_err());
+        let (fs, dir) = temp_fs("create-only");
+        write_file(&fs, "a.txt", b"one", false).await.unwrap();
+        assert!(write_file(&fs, "a.txt", b"two", true).await.is_err());
         // Editing an existing file is still allowed without create_only.
-        write_file(&state, "a.txt", b"two", false).await.unwrap();
+        write_file(&fs, "a.txt", b"two", false).await.unwrap();
         assert_eq!(tokio::fs::read(dir.join("root/a.txt")).await.unwrap(), b"two");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -356,9 +474,9 @@ mod tests {
 /// Create a `.tar.gz` archive of one or more entries under the managed root.
 /// `dest_rel` must be inside the root and must not already exist. Returns the
 /// archive path relative to the root.
-pub async fn archive(state: &State, paths: &[String], dest_rel: &str) -> Res<String> {
+pub async fn archive(fs: &Fs, paths: &[String], dest_rel: &str) -> Res<String> {
     use std::time::Duration;
-    let (root, dest) = resolve(state, dest_rel)?;
+    let (root, dest) = resolve(fs, dest_rel)?;
     if dest.exists() {
         return Err(AppError::bad("destination already exists"));
     }
@@ -369,10 +487,11 @@ pub async fn archive(state: &State, paths: &[String], dest_rel: &str) -> Res<Str
     // never sees an absolute path or `..`.
     let mut rels: Vec<String> = Vec::new();
     for p in paths {
-        let (_, src) = resolve(state, p)?;
+        let (_, src) = resolve(fs, p)?;
         if !src.exists() {
             return Err(AppError::bad(format!("not found: {p}")));
         }
+        fs.whole(&src)?;
         if src == dest {
             return Err(AppError::bad("cannot archive the destination into itself"));
         }
@@ -400,22 +519,18 @@ pub async fn archive(state: &State, paths: &[String], dest_rel: &str) -> Res<Str
         let _ = tokio::fs::remove_file(&dest).await;
         return Err(AppError::bad(format!("tar failed: {}", out.error_text())));
     }
-    let rel_dest = dest
-        .strip_prefix(&root)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| dest_rel.to_string());
-    Ok(rel_dest)
+    Ok(dest_rel.trim_matches('/').to_string())
 }
 
 /// Extract an archive (`.tar.gz`, `.tgz`, `.tar`, `.zip`) into a folder under
 /// the managed root. Refuses archives with entries that would escape the target.
-pub async fn extract(state: &State, archive_rel: &str, dest_rel: &str) -> Res<String> {
+pub async fn extract(fs: &Fs, archive_rel: &str, dest_rel: &str) -> Res<String> {
     use std::time::Duration;
-    let (root, src) = resolve(state, archive_rel)?;
+    let (_, src) = resolve(fs, archive_rel)?;
     if !src.exists() || src.is_dir() {
         return Err(AppError::bad("archive not found"));
     }
-    let (_, dest) = resolve(state, dest_rel)?;
+    let (_, dest) = resolve(fs, dest_rel)?;
     if dest.exists() && !dest.is_dir() {
         return Err(AppError::bad("destination exists and is not a folder"));
     }
@@ -465,9 +580,5 @@ pub async fn extract(state: &State, archive_rel: &str, dest_rel: &str) -> Res<St
     if !out.success {
         return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
     }
-    let rel_dest = dest
-        .strip_prefix(&root)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| dest_rel.to_string());
-    Ok(rel_dest)
+    Ok(dest_rel.trim_matches('/').to_string())
 }

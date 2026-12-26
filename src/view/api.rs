@@ -6,14 +6,15 @@ use crate::model::config::State as SharedState;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::model::auth::{self, SESSION_TTL};
-use crate::view::http::{self, AuthUser, COOKIE_NAME};
+use crate::view::http::{self, AuthUser, Portal, COOKIE_NAME};
 use crate::model::err::{AppError, Res};
-use crate::model::files;
+use crate::model::guard::{self, Policy};
+use crate::model::files::{self, Op};
 use crate::presenter::{accounts, auth as auth_uc};
 
 // ---------------- auth ----------------
@@ -24,21 +25,32 @@ pub struct LoginReq {
     pub password: String,
     #[serde(default)]
     pub totp: Option<String>,
+    #[serde(default)]
+    pub captcha: Option<String>,
 }
 
 pub async fn auth_status(
     State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    portal: Option<Extension<Portal>>,
     headers: HeaderMap,
 ) -> Res<Json<Value>> {
     let has_users = state.db.user_count()? > 0;
     // Lets the UI skip the authenticated /auth/me call (and its 401) when the
     // visitor has no session yet.
-    let authenticated = http::get_cookie(&headers, COOKIE_NAME)
+    let account = http::get_cookie(&headers, COOKIE_NAME)
         .and_then(|t| state.sessions.get(&t))
-        .is_some();
+        .and_then(|s| state.db.account(s.user_id).ok().flatten())
+        .filter(|a| !a.profile.suspended && portal.as_ref().is_none_or(|p| p.0 .0 == a.id));
+    let authenticated = account.is_some();
+    let guard = &state.sessions.guard;
+    let ip = http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy);
     Ok(Json(json!({
+        "captcha": if authenticated { Value::Null } else { guard.captcha_json(&guard.policy(&state.db), &ip) },
         "has_users": has_users,
         "authenticated": authenticated,
+        "sub": account.is_some_and(|a| a.sub),
+        "passkeys": crate::model::passkey::rp_id(&headers).is_some_and(|rp| state.db.has_passkeys(&rp).unwrap_or(false)),
         "version": env!("CARGO_PKG_VERSION"),
         "hostname": sysinfo::System::host_name().unwrap_or_default(),
         "timezone": crate::model::prefs::effective_timezone(&state),
@@ -90,19 +102,19 @@ pub struct BootstrapReq {
 
 pub async fn bootstrap(State(state): State<SharedState>, Json(req): Json<BootstrapReq>) -> Res<Response> {
     let login = auth_uc::bootstrap(&state, &req.username, &req.password)?;
-    Ok(session_response(&state, login))
+    Ok(session_response(&state, login, None))
 }
 
 /// Build the Set-Cookie + JSON response shared by login and bootstrap.
-fn session_response(state: &SharedState, login: auth_uc::Login) -> Response {
+fn session_response(state: &SharedState, login: auth_uc::Login, portal: Option<i64>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
         http::session_cookie(
             &login.token,
             SESSION_TTL.as_secs() as i64,
-            cookie_secure(state),
-            &state.cfg.cookie_path(),
+            portal.is_some() || cookie_secure(state),
+            &portal.map_or_else(|| state.cfg.cookie_path(), |_| "/".into()),
         ),
     );
     (
@@ -119,18 +131,123 @@ fn cookie_secure(state: &SharedState) -> bool {
 pub async fn login(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    portal: Option<Extension<Portal>>,
     headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Res<Response> {
+    let portal = portal.map(|p| p.0 .0);
     let ip = http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy);
     let login = auth_uc::login(
         &state,
         &req.username,
         &req.password,
         req.totp.as_deref(),
+        req.captcha.as_deref(),
         &ip,
+        portal,
+    )
+    .await?;
+    Ok(session_response(&state, login, portal))
+}
+
+/// Options for `navigator.credentials.get`.
+pub async fn passkey_start(headers: HeaderMap) -> Res<Json<Value>> {
+    Ok(Json(crate::model::passkey::start_login(&headers)?))
+}
+
+pub async fn passkey_login(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    portal: Option<Extension<Portal>>,
+    headers: HeaderMap,
+    Json(reply): Json<crate::model::passkey::Reply>,
+) -> Res<Response> {
+    let portal = portal.map(|p| p.0 .0);
+    let ip = http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy);
+    let login = auth_uc::login_passkey(&state, &headers, &reply, &ip, portal)?;
+    Ok(session_response(&state, login, portal))
+}
+
+/// A picture for the panel's own captcha.
+pub async fn captcha_picture(State(state): State<SharedState>) -> Json<Value> {
+    Json(state.sessions.guard.new_picture())
+}
+
+pub async fn protection_get(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    _user: AuthUser,
+) -> Json<Value> {
+    let guard = &state.sessions.guard;
+    let p = guard.policy(&state.db);
+    let mut policy = json!(p);
+    // The secret is never sent back, only whether there is one.
+    policy["secret"] = json!("");
+    policy["has_secret"] = json!(!p.secret.is_empty());
+    Json(json!({
+        "policy": policy,
+        "blocked": guard.blocked(),
+        "your_address": http::client_ip(&headers, Some(addr.ip()), state.cfg.trust_proxy),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ProtectionReq {
+    pub policy: Policy,
+    /// Solved with the new keys; proves that they work before they are saved.
+    #[serde(default)]
+    pub captcha_token: Option<String>,
+}
+
+pub async fn protection_set(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<ProtectionReq>,
+) -> Res<Json<Value>> {
+    let guard = &state.sessions.guard;
+    let old = Policy::load(&state.db);
+    let mut new = req.policy;
+    new.site_key = new.site_key.trim().to_string();
+    new.secret = new.secret.trim().to_string();
+    if !new.captcha.external() {
+        new.site_key.clear();
+        new.secret.clear();
+    } else if new.secret.is_empty() && new.captcha == old.captcha {
+        new.secret = old.secret.clone();
+    }
+    new.validate()?;
+    let keys_changed = (new.captcha, &new.site_key, &new.secret) != (old.captcha, &old.site_key, &old.secret);
+    if new.captcha.external() && keys_changed {
+        let token = req.captcha_token.as_deref().unwrap_or_default();
+        if !guard::check_captcha(&state, &new, token).await? {
+            return Err(AppError::bad("The provider rejected this captcha. Check that both keys belong together and allow this domain."));
+        }
+    }
+    guard.store(&state.db, &new)?;
+    state.db.audit(
+        &user.username,
+        "signin_protection",
+        &format!("{} failures in {} min, block {} min, {} requests/min, captcha {:?}", new.max_failures, new.window_minutes, new.block_minutes, new.requests_per_minute, new.captcha),
     )?;
-    Ok(session_response(&state, login))
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct UnblockReq {
+    pub address: String,
+}
+
+pub async fn protection_unblock(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(req): Json<UnblockReq>,
+) -> Res<Json<Value>> {
+    if !state.sessions.guard.clear(&req.address) {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "this address is not blocked"));
+    }
+    state.db.audit(&user.username, "login_unblocked", &req.address)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn logout(State(state): State<SharedState>, headers: HeaderMap) -> Res<Response> {
@@ -604,37 +721,24 @@ pub struct PathQuery {
     pub path: String,
 }
 
-pub async fn files_list(
-    State(state): State<SharedState>,
-    _user: AuthUser,
-    Query(q): Query<PathQuery>,
-) -> Res<Json<Value>> {
-    let entries = files::list(&state, &q.path).await?;
-    Ok(Json(json!({
-        "path": q.path,
-        "root": files::root(&state),
-        "entries": entries,
-    })))
+async fn file_op(state: &SharedState, user: &AuthUser, action: &str, detail: &str, op: Op) -> Res<Json<Value>> {
+    let r = files::exec(state, op).await?;
+    if !action.is_empty() {
+        state.db.audit(&user.username, action, detail)?;
+    }
+    Ok(Json(r))
 }
 
-pub async fn files_tree_route(
-    State(state): State<SharedState>,
-    _user: AuthUser,
-    Query(q): Query<PathQuery>,
-) -> Res<Json<Value>> {
-    let entries = files::tree(&state, &q.path, 3).await?;
-    Ok(Json(json!({ "path": q.path, "entries": entries })))
+pub async fn files_list(State(st): State<SharedState>, u: AuthUser, Query(q): Query<PathQuery>) -> Res<Json<Value>> {
+    file_op(&st, &u, "", "", Op::List { path: q.path }).await
 }
 
-pub async fn files_read(
-    State(state): State<SharedState>,
-    _user: AuthUser,
-    Query(q): Query<PathQuery>,
-) -> Res<Json<Value>> {
-    let data = files::read_file(&state, &q.path, 2 * 1024 * 1024).await?;
-    let is_utf8 = std::str::from_utf8(&data).is_ok();
-    let content = String::from_utf8_lossy(&data).to_string();
-    Ok(Json(json!({ "path": q.path, "content": content, "binary": !is_utf8 })))
+pub async fn files_tree_route(State(st): State<SharedState>, u: AuthUser, Query(q): Query<PathQuery>) -> Res<Json<Value>> {
+    file_op(&st, &u, "", "", Op::Tree { path: q.path }).await
+}
+
+pub async fn files_read(State(st): State<SharedState>, u: AuthUser, Query(q): Query<PathQuery>) -> Res<Json<Value>> {
+    file_op(&st, &u, "", "", Op::Read { path: q.path }).await
 }
 
 #[derive(Deserialize)]
@@ -645,36 +749,17 @@ pub struct WriteReq {
     pub create_only: bool,
 }
 
-pub async fn files_write(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<WriteReq>,
-) -> Res<Json<Value>> {
-    files::write_file(&state, &req.path, req.content.as_bytes(), req.create_only).await?;
-    state.db.audit(&user.username, "file_write", &req.path)?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_write(State(st): State<SharedState>, u: AuthUser, Json(r): Json<WriteReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_write", &r.path.clone(), Op::Write { path: r.path, content: r.content, create_only: r.create_only }).await
 }
 
-pub async fn files_mkdir(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<PathQuery>,
-) -> Res<Json<Value>> {
-    files::mkdir(&state, &req.path).await?;
-    state.db.audit(&user.username, "file_mkdir", &req.path)?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_mkdir(State(st): State<SharedState>, u: AuthUser, Json(q): Json<PathQuery>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_mkdir", &q.path.clone(), Op::Mkdir { path: q.path }).await
 }
 
-pub async fn files_delete(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Query(q): Query<PathQuery>,
-) -> Res<Json<Value>> {
-    files::delete(&state, &q.path).await?;
-    state.db.audit(&user.username, "file_delete", &q.path)?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_delete(State(st): State<SharedState>, u: AuthUser, Query(q): Query<PathQuery>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_delete", &q.path.clone(), Op::Delete { path: q.path }).await
 }
-
 
 #[derive(Deserialize)]
 pub struct RenameReq {
@@ -682,14 +767,8 @@ pub struct RenameReq {
     pub to: String,
 }
 
-pub async fn files_rename(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<RenameReq>,
-) -> Res<Json<Value>> {
-    files::rename(&state, &req.from, &req.to).await?;
-    state.db.audit(&user.username, "file_rename", &format!("{} -> {}", req.from, req.to))?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_rename(State(st): State<SharedState>, u: AuthUser, Json(r): Json<RenameReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_rename", &format!("{} -> {}", r.from, r.to), Op::Rename { from: r.from, to: r.to }).await
 }
 
 #[derive(Deserialize)]
@@ -698,158 +777,143 @@ pub struct ChmodReq {
     pub mode: u32,
 }
 
-pub async fn files_chmod(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<ChmodReq>,
-) -> Res<Json<Value>> {
-    files::chmod(&state, &req.path, req.mode).await?;
-    state.db.audit(&user.username, "file_chmod", &req.path)?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_chmod(State(st): State<SharedState>, u: AuthUser, Json(r): Json<ChmodReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_chmod", &r.path.clone(), Op::Chmod { path: r.path, mode: r.mode }).await
 }
 
-pub async fn files_copy(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<RenameReq>,
-) -> Res<Json<Value>> {
-    files::copy_path(&state, &req.from, &req.to).await?;
-    state.db.audit(&user.username, "file_copy", &format!("{} -> {}", req.from, req.to))?;
-    Ok(Json(json!({ "ok": true })))
+pub async fn files_copy(State(st): State<SharedState>, u: AuthUser, Json(r): Json<RenameReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_copy", &format!("{} -> {}", r.from, r.to), Op::Copy { from: r.from, to: r.to }).await
 }
 
-pub async fn files_download(
-    State(state): State<SharedState>,
-    _user: AuthUser,
-    Query(q): Query<PathQuery>,
-) -> Res<Response> {
-    let (_, path) = files::resolve(&state, &q.path)?;
-    let data = tokio::fs::read(&path).await?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "download".into());
-    let mime = mime_guess::from_path(&path)
-        .first_raw()
-        .unwrap_or("application/octet-stream");
+#[derive(Deserialize)]
+pub struct ArchiveReq {
+    pub paths: Vec<String>,
+    pub dest: String,
+}
+
+pub async fn files_archive(State(st): State<SharedState>, u: AuthUser, Json(r): Json<ArchiveReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_archive", &r.dest.clone(), Op::Archive { paths: r.paths, dest: r.dest }).await
+}
+
+#[derive(Deserialize)]
+pub struct ExtractReq {
+    pub path: String,
+    pub dest: String,
+}
+
+pub async fn files_extract(State(st): State<SharedState>, u: AuthUser, Json(r): Json<ExtractReq>) -> Res<Json<Value>> {
+    file_op(&st, &u, "file_extract", &format!("{} -> {}", r.path, r.dest), Op::Extract { path: r.path, dest: r.dest }).await
+}
+
+pub async fn files_download(State(state): State<SharedState>, _user: AuthUser, Query(q): Query<PathQuery>) -> Res<Response> {
+    let size = files::exec(&state, Op::Stat { path: q.path.clone() }).await?["size"].as_u64().unwrap_or(0);
+    let fs = files::Fs::for_request(&state)?;
+    let body = match crate::model::access::sub() {
+        Some(a) => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(crate::model::isolate::file_out(&state, &a, &fs, &q.path).await?)),
+        None => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(tokio::fs::File::open(files::resolve(&fs, &q.path)?.1).await?)),
+    };
+    let name = q.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
+    let mime = mime_guess::from_path(&name).first_raw().unwrap_or("application/octet-stream");
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    // A file that grows or shrinks while it is sent must not break the reply.
+    if crate::model::access::sub().is_none() {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
     // Sanitize the filename for the header.
-    let safe_name: String = name
-        .chars()
-        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
-        .collect();
+    let safe_name: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
     headers.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
-            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
+        HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")).unwrap_or_else(|_| HeaderValue::from_static("attachment")),
     );
-    Ok((headers, data).into_response())
+    Ok((headers, body).into_response())
 }
 
-pub async fn files_upload(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    mut multipart: Multipart,
-) -> Res<Json<Value>> {
-    let mut dest_dir: Option<String> = None;
+pub async fn files_upload(State(state): State<SharedState>, user: AuthUser, mut multipart: Multipart) -> Res<Json<Value>> {
+    use tokio::io::AsyncWriteExt;
+    let bad = |e: axum::extract::multipart::MultipartError| AppError::bad(format!("upload: {}", e.body_text()));
+    let fs = files::Fs::for_request(&state)?;
+    let own = crate::model::access::sub();
+    let mut dir = String::new();
     let mut saved = Vec::new();
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| AppError::bad(format!("upload: {e}")))?
-    {
+    while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
         let name = field.name().unwrap_or("").to_string();
         if name == "path" {
-            dest_dir = Some(
-                field
-                    .text()
-                    .await
-                    .map_err(|e| AppError::bad(format!("upload: {e}")))?,
-            );
+            dir = field.text().await.map_err(bad)?.trim_matches('/').to_string();
             continue;
         }
         if name != "file" && name != "files" {
             continue;
         }
-        let filename = field.file_name().unwrap_or("upload").to_string();
-        let base = std::path::Path::new(&filename)
+        let base = std::path::Path::new(field.file_name().unwrap_or("upload"))
             .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "upload".into());
-        let dir = dest_dir.clone().unwrap_or_default();
-        let rel = if dir.trim_matches('/').is_empty() {
-            base.clone()
-        } else {
-            format!("{}/{}", dir.trim_matches('/'), base)
-        };
-        let (_, path) = files::resolve(&state, &rel)?;
-        let mut f = tokio::fs::File::create(&path).await?;
-        use tokio::io::AsyncWriteExt;
-        let mut field = field;
-        while let Some(chunk) = field
-            .chunk()
-            .await
-            .map_err(|e| AppError::bad(format!("upload: {e}")))?
-        {
-            f.write_all(&chunk).await?;
+            .map_or_else(|| "upload".into(), |n| n.to_string_lossy().to_string());
+        let rel = if dir.is_empty() { base } else { format!("{dir}/{base}") };
+        match &own {
+            Some(a) => {
+                let mut to = crate::model::isolate::file_in(&state, a, &fs, &rel).await?;
+                while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    if to.write(&chunk).await.is_err() {
+                        break; // the helper reports why
+                    }
+                }
+                to.finish().await?;
+            }
+            None => {
+                let mut f = tokio::fs::File::create(files::resolve(&fs, &rel)?.1).await?;
+                while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    f.write_all(&chunk).await?;
+                }
+                f.flush().await?;
+            }
         }
-        f.flush().await?;
         saved.push(rel);
     }
-    state
-        .db
-        .audit(&user.username, "file_upload", &saved.join(", "))?;
+    state.db.audit(&user.username, "file_upload", &saved.join(", "))?;
     Ok(Json(json!({ "ok": true, "saved": saved })))
 }
 
 // ---------------- audit ----------------
 
 pub async fn audit_list(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
-    // Return last 200 audit rows.
-    let entries = state.db.audit_tail(200)?;
+    let see = crate::model::access::user_scope(&state)?;
+    let mut entries = state.db.audit_tail(3000)?;
+    entries.retain(|e| see(e["user"].as_str().unwrap_or("")));
+    entries.truncate(200);
     Ok(Json(json!({ "entries": entries })))
 }
 
 // ---------------- terminal websocket ----------------
 
-pub async fn ws_metrics(
-    State(state): State<SharedState>,
-    headers: HeaderMap,
-    ws: axum::extract::ws::WebSocketUpgrade,
-) -> Response {
-    if !http::origin_ok(&headers, state.cfg.allowed_origin.as_deref()) {
-        return (StatusCode::FORBIDDEN, "bad origin").into_response();
+/// Live sockets show the whole server, so they are for administrators.
+fn ws_admin(state: &SharedState, headers: &HeaderMap) -> Result<AuthUser, Response> {
+    if !http::origin_allowed(state, headers) {
+        return Err((StatusCode::FORBIDDEN, "bad origin").into_response());
     }
-    let Some(token) = http::token_from_headers(&headers) else {
-        return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
+    let session = http::token_from_headers(headers).and_then(|t| state.sessions.get(&t));
+    let Some(s) = session else {
+        return Err((StatusCode::UNAUTHORIZED, "authentication required").into_response());
     };
-    if state.sessions.get(&token).is_none() {
-        return (StatusCode::UNAUTHORIZED, "session expired").into_response();
+    match state.db.account(s.user_id) {
+        Ok(Some(a)) if !a.sub => Ok(AuthUser { id: a.id, username: a.username }),
+        _ => Err((StatusCode::FORBIDDEN, "administrators only").into_response()),
     }
-    ws.on_upgrade(move |socket| crate::model::terminal::ws_dashboard(socket))
 }
 
-pub async fn ws_terminal(
-    State(state): State<SharedState>,
-    headers: HeaderMap,
-    ws: axum::extract::ws::WebSocketUpgrade,
-) -> Response {
-    if !http::origin_ok(&headers, state.cfg.allowed_origin.as_deref()) {
-        return (StatusCode::FORBIDDEN, "bad origin").into_response();
+pub async fn ws_metrics(State(state): State<SharedState>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    match ws_admin(&state, &headers) {
+        Ok(_) => ws.on_upgrade(crate::model::terminal::ws_dashboard),
+        Err(r) => r,
     }
-    let Some(token) = http::token_from_headers(&headers) else {
-        return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
+}
+
+pub async fn ws_terminal(State(state): State<SharedState>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    let who = match ws_admin(&state, &headers) {
+        Ok(u) => u,
+        Err(r) => return r,
     };
-    if state.sessions.get(&token).is_none() {
-        return (StatusCode::UNAUTHORIZED, "session expired").into_response();
-    }
+    let root = crate::model::rootmode::load(&state).terminal;
+    let _ = state.db.audit(&who.username, "terminal_open", if root { "root" } else { "" });
     let user = state.terminal_user.clone();
-    let username = state
-        .sessions
-        .get(&token)
-        .map(|s| s.username)
-        .unwrap_or_default();
-    let _ = state.db.audit(&username, "terminal_open", "");
-    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, user))
+    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, user, root))
 }

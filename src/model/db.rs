@@ -136,7 +136,45 @@ impl Db {
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 PRIMARY KEY (alert_id, user_id)
             );
+            -- Resources that belong to a sub account. No row: the administrators'.
+            CREATE TABLE IF NOT EXISTS owners (
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                PRIMARY KEY (kind, name)
+            );
+            CREATE TABLE IF NOT EXISTS passkeys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                cred_id BLOB NOT NULL UNIQUE,
+                public_key BLOB NOT NULL,
+                alg INTEGER NOT NULL,
+                counter INTEGER NOT NULL DEFAULT 0,
+                rp_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_used TEXT
+            );
             "#,
+        )?;
+        let have: Vec<String> = c
+            .prepare("PRAGMA table_info(users)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<_, _>>()?;
+        for (col, ddl) in [
+            ("sub", "ALTER TABLE users ADD COLUMN sub INTEGER NOT NULL DEFAULT 0"),
+            ("private", "ALTER TABLE users ADD COLUMN private INTEGER NOT NULL DEFAULT 0"),
+            ("profile", "ALTER TABLE users ADD COLUMN profile TEXT NOT NULL DEFAULT '{}'"),
+        ] {
+            if !have.iter().any(|h| h == col) {
+                c.execute_batch(ddl)?;
+            }
+        }
+        // Both are chosen when the account is created and never change.
+        c.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS users_kind_is_final BEFORE UPDATE OF sub, private ON users
+             WHEN OLD.sub <> NEW.sub OR OLD.private <> NEW.private
+             BEGIN SELECT RAISE(ABORT, 'the type and privacy of an account cannot be changed'); END;",
         )?;
         Ok(())
     }
@@ -678,5 +716,208 @@ mod tests {
         assert_eq!(db.user_count().unwrap(), 1);
 
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// What an administrator allows a sub account, stored as JSON.
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub perms: Vec<String>,
+    /// Highest number per kind; a missing kind has no limit.
+    pub limits: std::collections::BTreeMap<String, u32>,
+    pub port: Option<u16>,
+    pub domain: String,
+    pub suspended: bool,
+    /// The password came from somebody else and must be replaced first.
+    pub must_change: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Account {
+    pub id: i64,
+    pub username: String,
+    pub sub: bool,
+    pub private: bool,
+    pub totp_enabled: bool,
+    pub created_at: String,
+    #[serde(flatten)]
+    pub profile: Profile,
+}
+
+impl Account {
+    pub fn can(&self, perm: &str) -> bool {
+        !self.sub || self.profile.perms.iter().any(|p| p == perm)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Passkey {
+    pub id: i64,
+    pub user_id: i64,
+    pub public_key: Vec<u8>,
+    pub alg: i64,
+    pub counter: i64,
+    pub rp_id: String,
+}
+
+fn account_row(r: &rusqlite::Row) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: r.get(0)?,
+        username: r.get(1)?,
+        sub: r.get::<_, i64>(2)? != 0,
+        private: r.get::<_, i64>(3)? != 0,
+        profile: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+        totp_enabled: r.get::<_, i64>(5)? != 0,
+        created_at: r.get(6)?,
+    })
+}
+const ACCOUNT: &str = "SELECT id, username, sub, private, profile, totp_enabled, created_at FROM users";
+
+impl Db {
+    pub fn account(&self, id: i64) -> Res<Option<Account>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(&format!("{ACCOUNT} WHERE id = ?1"), [id], account_row).optional()?)
+    }
+
+    pub fn accounts(&self) -> Res<Vec<Account>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(&format!("{ACCOUNT} ORDER BY sub, username"))?;
+        let rows = st.query_map([], account_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_sub(&self, username: &str, hash: &str, private: bool, p: &Profile) -> Res<i64> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO users(username, password_hash, created_at, sub, private, profile) VALUES (?1,?2,?3,1,?4,?5)",
+            params![username, hash, now(), private as i64, serde_json::to_string(p)?],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// Change a profile in one step, so concurrent edits are not lost.
+    pub fn edit_profile(&self, id: i64, f: impl FnOnce(&mut Profile)) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        let raw: String = c.query_row("SELECT profile FROM users WHERE id = ?1", [id], |r| r.get(0))?;
+        let mut p: Profile = serde_json::from_str(&raw).unwrap_or_default();
+        f(&mut p);
+        c.execute("UPDATE users SET profile = ?1 WHERE id = ?2", params![serde_json::to_string(&p)?, id])?;
+        Ok(())
+    }
+
+    pub fn admin_count(&self) -> Res<i64> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT COUNT(*) FROM users WHERE sub = 0", [], |r| r.get(0))?)
+    }
+
+    // ---------- owners ----------
+
+    /// Every owned resource of a kind: name -> (account, private).
+    pub fn owners(&self, kind: &str) -> Res<std::collections::HashMap<String, (i64, bool)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT o.name, o.user_id, u.private FROM owners o JOIN users u ON u.id = o.user_id WHERE o.kind = ?1")?;
+        let rows = st
+            .query_map([kind], |r| Ok((r.get(0)?, (r.get(1)?, r.get::<_, i64>(2)? != 0))))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Names of the resources of one account, by kind.
+    pub fn owned(&self, user_id: i64) -> Res<Vec<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT kind, name FROM owners WHERE user_id = ?1 ORDER BY kind, name")?;
+        let rows = st.query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_owner(&self, kind: &str, name: &str, user_id: Option<i64>) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        match user_id {
+            Some(id) => c.execute("INSERT INTO owners(kind, name, user_id) VALUES (?1,?2,?3) ON CONFLICT(kind, name) DO UPDATE SET user_id = ?3", params![kind, name, id])?,
+            None => c.execute("DELETE FROM owners WHERE kind = ?1 AND name = ?2", params![kind, name])?,
+        };
+        Ok(())
+    }
+
+    // ---------- passkeys ----------
+
+    pub fn passkeys(&self, user_id: i64) -> Res<Vec<serde_json::Value>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT id, name, rp_id, created_at, last_used FROM passkeys WHERE user_id = ?1 ORDER BY id")?;
+        let rows = st
+            .query_map([user_id], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "rp_id": r.get::<_, String>(2)?,
+                    "created_at": r.get::<_, String>(3)?, "last_used": r.get::<_, Option<String>>(4)?,
+                }))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn passkey_ids(&self, user_id: i64) -> Res<Vec<Vec<u8>>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT cred_id FROM passkeys WHERE user_id = ?1")?;
+        let rows = st.query_map([user_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn has_passkeys(&self, rp_id: &str) -> Res<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM passkeys WHERE rp_id = ?1)", [rp_id], |r| r.get::<_, i64>(0))? != 0)
+    }
+
+    pub fn add_passkey(&self, k: &Passkey, cred_id: &[u8], name: &str) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO passkeys(user_id, cred_id, public_key, alg, counter, rp_id, name, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![k.user_id, cred_id, k.public_key, k.alg, k.counter, k.rp_id, name, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_passkey(&self, cred_id: &[u8]) -> Res<Option<Passkey>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT id, user_id, public_key, alg, counter, rp_id FROM passkeys WHERE cred_id = ?1", [cred_id], |r| {
+            Ok(Passkey { id: r.get(0)?, user_id: r.get(1)?, public_key: r.get(2)?, alg: r.get(3)?, counter: r.get(4)?, rp_id: r.get(5)? })
+        })
+        .optional()?)
+    }
+
+    pub fn touch_passkey(&self, id: i64, counter: i64) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("UPDATE passkeys SET counter = ?1, last_used = ?2 WHERE id = ?3", params![counter, now(), id])?;
+        Ok(())
+    }
+
+    pub fn delete_passkey(&self, user_id: i64, id: i64) -> Res<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, user_id])? > 0)
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn privacy_and_type_cannot_be_changed() {
+        let dir = std::env::temp_dir().join(format!("rspanel-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("t.sqlite")).unwrap();
+        let id = db.create_sub("shop", "x", true, &Profile::default()).unwrap();
+        for sql in ["UPDATE users SET private = 0", "UPDATE users SET sub = 0"] {
+            assert!(db.conn.lock().unwrap().execute(sql, []).is_err(), "{sql}");
+        }
+        db.edit_profile(id, |p| p.suspended = true).unwrap();
+        let a = db.account(id).unwrap().unwrap();
+        assert!(a.private && a.sub && a.profile.suspended && !a.can("sites.view"));
+        db.set_owner("site", "a.com", Some(id)).unwrap();
+        assert_eq!(db.owners("site").unwrap()["a.com"], (id, true));
+        db.delete_user(id).unwrap();
+        assert!(db.owners("site").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
