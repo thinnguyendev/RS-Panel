@@ -356,6 +356,18 @@ impl AppState {
     pub async fn new(cfg: Config) -> anyhow::Result<State> {
         std::fs::create_dir_all(&cfg.data_dir)?;
         let db = crate::model::db::Db::open(&cfg.data_path("rspanel.sqlite"))?;
+        // Password hashes, 2FA secrets, tokens and database dumps: root only.
+        // The folder itself stays open because Nginx serves pages from it.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(cfg.data_path("backups"))?;
+            for (name, mode) in [("rspanel.sqlite", 0o600), ("rspanel.sqlite-wal", 0o600), ("rspanel.sqlite-shm", 0o600), ("backups", 0o700)] {
+                let path = cfg.data_path(name);
+                if path.exists() {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+                }
+            }
+        }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(cfg.http_timeout_secs))
             .redirect(reqwest::redirect::Policy::limited(5))

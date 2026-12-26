@@ -22,6 +22,17 @@ export const SiteState = ({ s }: { s: Site }) => <Status tone={s.state === 'acti
 export const siteUrl = (s: Site) => `${s.ssl ? 'https' : 'http'}://${s.name}`;
 export const siteLog = (name: string, error = false) => openLog(`${name} · ${error ? 'error' : 'access'} log`, `sites/logs/${enc(name)}?tail=500${error ? '&error=true' : ''}`, (r) => r.lines ?? []);
 
+/** PHP versions installed on this server. */
+function PhpSelect({ f }: { f: FormLike }) {
+  const q = useApi<{ versions: { id: string; label: string }[] }>('php-versions');
+  const have = q.data?.versions ?? [];
+  const cur = f.v.php_version;
+  // An empty value means the newest installed version.
+  const options: [string, string][] = [['', have[0] ? `Newest (PHP ${have[0].label})` : 'Newest installed'], ...have.map((v): [string, string] => [v.id, `PHP ${v.label}`])];
+  if (cur && !have.some((v) => v.id === cur)) options.push([cur, `${cur} (not installed)`]);
+  return <Select label="PHP version" hint={q.data && !have.length ? 'No PHP is installed. Add it on the Software page.' : undefined} {...f.bind('php_version')} options={options} />;
+}
+
 /** Fields shared by the create dialog and the settings tab. */
 export function SiteFields({ f }: { f: FormLike }) {
   const kind = f.v.kind;
@@ -29,7 +40,7 @@ export function SiteFields({ f }: { f: FormLike }) {
     <>
       <Select label="Type" {...f.bind('kind')} options={Object.entries(KIND)} />
       {(kind === 'static' || kind === 'php') && <TextField label="Document root" mono placeholder="Default folder for this domain" {...f.bind('root')} />}
-      {kind === 'php' && <TextField label="PHP version" mono placeholder="84" hint="Matches the PHP-FPM socket, for example 84 for PHP 8.4." {...f.bind('php_version')} />}
+      {kind === 'php' && <PhpSelect f={f} />}
       {kind === 'proxy' && <TextField label="Proxy target" mono placeholder="127.0.0.1:3000" required {...f.bind('proxy_target')} />}
       {kind === 'redirect' && <TextField label="Redirect to" mono placeholder="https://example.com" required {...f.bind('redirect_url')} />}
     </>
@@ -38,7 +49,7 @@ export function SiteFields({ f }: { f: FormLike }) {
 export const splitList = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
 function CreateSite({ close, done }: { close: () => void; done: () => Promise<void> }) {
-  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '84', redirect_url: '', ssl: false });
+  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '', redirect_url: '', ssl: false });
   return (
     <FormDialog title="New website" submit="Create website" close={close} onSubmit={async () => {
       const name = f.v.name.trim().toLowerCase();

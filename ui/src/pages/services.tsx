@@ -1,8 +1,8 @@
-import { enc, GET, POST, PUT, useApi } from '../api';
+import { enc, POST, useApi } from '../api';
 import { fmtBytes } from '../format';
 import { useQueryState } from '../router';
-import { confirm, Dialog, Empty, Load, LogView, openDialog, Panel, Search, Status, Switch, Table, Tabs, toast, Two, type RowAction } from '../ui';
-import { openEditor, openLog } from '../ui/shared';
+import { confirm, Load, Panel, Search, Status, Switch, Table, toast, Two, type RowAction } from '../ui';
+import { openLog } from '../ui/shared';
 
 /** systemctl prints sizes such as "276.4 MiB". */
 const bytes = (m: unknown): number => {
@@ -13,10 +13,10 @@ const bytes = (m: unknown): number => {
 /** Stopping these cuts off the operator or every website. */
 const WARN: Record<string, string> = { stop: 'Anything that depends on it goes offline.', disable: 'It will not start after the next reboot.' };
 
-function serviceActions(path: string, name: string, s: any, reload: () => Promise<void>): (RowAction | false)[] {
+export function serviceActions(path: string, name: string, s: any, reload: () => Promise<void>, query = ''): (RowAction | false)[] {
   const run = (action: string, label: string) => async () => {
     if (WARN[action] && !(await confirm({ title: `${label} ${name}?`, body: WARN[action], action: label, danger: action === 'stop' }))) return;
-    await POST(`${path}/action/${action}`);
+    await POST(`${path}/${action}${query}`);
     toast(`${name}: ${label.toLowerCase()} done`);
     await reload();
   };
@@ -26,10 +26,10 @@ function serviceActions(path: string, name: string, s: any, reload: () => Promis
     s.active && { label: 'Stop', icon: 'stop', danger: true, onClick: run('stop', 'Stop') },
   ];
 }
-const bootSwitch = (path: string, name: string, s: any, reload: () => Promise<void>) => (
+export const bootSwitch = (path: string, name: string, s: any, reload: () => Promise<void>, query = '') => (
   <Switch hideLabel label={`Start ${name} at boot`} checked={!!s.enabled} onChange={async (on) => {
     if (!on && !(await confirm({ title: `Do not start ${name} at boot?`, body: WARN.disable, action: 'Turn off' }))) return;
-    await POST(`${path}/action/${on ? 'enable' : 'disable'}`);
+    await POST(`${path}/${on ? 'enable' : 'disable'}${query}`);
     await reload();
   }} />
 );
@@ -45,35 +45,9 @@ function Services() {
         { head: 'State', sort: (s) => (s.active ? 1 : 0), cell: (s) => <Status tone={s.active ? 'ok' : s.enabled ? 'bad' : 'neutral'}>{s.active ? 'Running' : 'Stopped'}</Status> },
         { head: 'Description', grow: true, wideOnly: true, cell: (s) => <span className="muted">{s.description}</span> },
         { head: 'Memory', end: true, sort: (s) => bytes(s.memory), cell: (s) => bytes(s.memory) > 0 && fmtBytes(bytes(s.memory)) },
-        { head: 'At boot', cell: (s) => bootSwitch(`services/${enc(s.name)}`, s.label || s.name, s, q.reload) },
-      ]} actions={(s) => [...serviceActions(`services/${enc(s.name)}`, s.label || s.name, s, q.reload), { label: 'Logs', icon: 'receipt_long', main: true, onClick: () => log(s) }]} />}</Load>
+        { head: 'At boot', cell: (s) => bootSwitch(`services/${enc(s.name)}/action`, s.label || s.name, s, q.reload) },
+      ]} actions={(s) => [...serviceActions(`services/${enc(s.name)}/action`, s.label || s.name, s, q.reload), { label: 'Logs', icon: 'receipt_long', main: true, onClick: () => log(s) }]} />}</Load>
     </Panel>
   );
 }
-function Software() {
-  const q = useApi<{ components: any[] }>('plugins');
-  const test = async (c: any) => { const r = await POST(`plugins/${enc(c.id)}/test`); if (r.ok) toast(`${c.name}: configuration is valid`); else openDialog((close) => <Dialog size="large" title={`${c.name}: configuration test failed`} close={close}><LogView text={r.output || ''} /></Dialog>); };
-  const config = async (c: any) => {
-    const r = await GET(`plugins/${enc(c.id)}/config`);
-    if (!r.exists || r.content == null || r.binary) throw new Error('The configuration file was not found or is not text.');
-    openEditor({ title: c.name, meta: r.path, name: /nginx/i.test(c.id) ? 'x.nginx' : r.path, text: r.content, saveLabel: 'Test and save', save: async (content) => { await PUT(`plugins/${enc(c.id)}/config?test=true`, { content }); await q.reload(); } });
-  };
-  return (
-    <Panel title="Software">
-      <Load q={q}>{(d) => <Table rows={d.components} id={(c) => c.id} empty={<Empty icon="tune" title="No supported software found" />} columns={[
-        { head: 'Name', sort: (c) => c.name, cell: (c) => <Two a={c.name} b={c.unit} /> },
-        { head: 'Version', grow: true, cell: (c) => <span className="mono">{c.installed ? c.version || 'unknown' : 'not installed'}</span> },
-        { head: 'State', cell: (c) => (c.service?.exists ? <Status tone={c.service.active ? 'ok' : 'neutral'}>{c.service.active ? 'Running' : 'Stopped'}</Status> : '') },
-        { head: 'At boot', cell: (c) => c.service?.exists && bootSwitch(`plugins/${enc(c.id)}`, c.name, c.service, q.reload) },
-      ]} actions={(c) => [
-        ...(c.service?.exists ? serviceActions(`plugins/${enc(c.id)}`, c.name, c.service, q.reload) : []),
-        c.config && { label: 'Edit configuration', icon: 'edit', main: true, onClick: () => config(c) },
-        c.has_test && { label: 'Test configuration', icon: 'task_alt', onClick: () => test(c) },
-      ]} />}</Load>
-    </Panel>
-  );
-}
-export default function Page() {
-  const [tab, setTab] = useQueryState<'services' | 'software'>('tab', 'services');
-  return <><Tabs value={tab} onChange={setTab} items={[{ id: 'services', label: 'Services' }, { id: 'software', label: 'Software and configuration' }]} />{tab === 'services' ? <Services /> : <Software />}</>;
-}
+export default Services;

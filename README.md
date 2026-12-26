@@ -30,7 +30,10 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **System** | Ubuntu/Debian package updates (all, security only or one), automatic security updates, hostname, time zone, swap file, restart and shut down (typed confirmation), a disk usage browser and clean-up of caches, old logs and unused packages. |
 | **Logs** | One viewer for the journal, every service and the files under `/var/log`, with search, level filter and follow. |
 | **Background jobs** | Updates, restores, clean-ups and image pulls run as separate systemd units with a live log, so they survive a closed browser or a panel restart. |
-| **Software (plugins)** | Installed stack components (Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, OpenSSH, Fail2Ban, UFW, RSPanel): versions, service state, start/stop/restart/reload, boot enable/disable, config test (`nginx -t`, `php-fpm -t`, `sshd -t`, `fail2ban-client -t`) and a syntax-highlighted config editor that validates and rolls back on failure. |
+| **Software** | Install Nginx, Apache, PHP, MariaDB, MySQL, PostgreSQL, Redis and Docker from each vendor's own signed repository. Move to a newer or older version, hold it, change common settings in a form, or edit the configuration files. Changes are tested and rolled back when the service rejects them; databases are dumped before their version changes. PHP and PostgreSQL versions run side by side. |
+| **WordPress** | Create a site with database, administrator and certificate in one step, move WordPress up or down a version, and edit common settings. |
+| **Node.js** | Versions per login account through nvm: install, choose the default, remove. |
+| **System components** | Pure-FTPd, OpenSSH, Fail2Ban, UFW and the panel itself: state, config test and an editor that rolls back on failure. |
 | **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. Authorized SSH keys per account (add, remove), and manual Fail2Ban ban and unban. |
 | **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
@@ -261,7 +264,10 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Jobs & logs: `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/logs/sources`, `GET /api/logs`
 - Scheduled backups & restore: `GET|PUT /api/backup-plans`, `DELETE /api/backup-plans/{id}`, `POST /api/backup-plans/{id}/run`, `POST /api/backup-upload`, `POST /api/sites/{name}/{backup,restore}`, `POST /api/db/{engine}/{name}/restore`
 - More: `GET /api/sites/{name}/traffic`, `GET /api/db/{engine}/{name}/tables`, `PUT|DELETE /api/db-users/{engine}`, `PUT /api/cron`, `POST /api/cron/{toggle,run}`, `GET /api/docker/resources`, `DELETE /api/docker/resources/{kind}/{name}`, `POST /api/docker/{pull,prune/{kind}}`, `GET|POST|DELETE /api/security/ssh-keys`, `POST /api/security/fail2ban/{jail}`
-- Software: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
+- Software manager: `GET /api/software`, `POST /api/software/{id}` (`action`: `install`, `update`, `version`, `release`, `remove`), `GET /api/software/{id}/versions`, `GET|PUT /api/software/{id}/settings`, `GET|PUT /api/software/{id}/config?file=`, `POST /api/software/{id}/service/{action}`, `GET /api/php-versions`
+- Node.js: `GET|POST /api/node`; WordPress: `GET|POST /api/wordpress`, `POST /api/wordpress/{site}/version`, `GET|PUT /api/wordpress/{site}/settings`
+- Alert read marks (per user): `POST /api/alerts/read`
+- System components: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
 - Security: `GET /api/security/{overview,ports,connections,ssh,fail2ban,ssh-attempts,firewall-events,access,accounts}`
 - Cloudflare: `GET|DELETE /api/cloudflare`, `POST /api/cloudflare/token`, `GET /api/cloudflare/zones`, `GET|POST /api/cloudflare/records`, `PUT|DELETE /api/cloudflare/records/{zone}/{record}`, `GET /api/cloudflare/sites`, `POST /api/cloudflare/site/ensure`
 
@@ -290,6 +296,10 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   `Cross-Origin-Opener-Policy: same-origin`.
 
 ## Limitations
+
+- The software manager needs Ubuntu or Debian. MySQL publishes amd64 packages only; Apache publishes none, so the distribution's are used.
+- A database cannot return to an older series. PostgreSQL versions are installed side by side; moving data between them is manual.
+- Copies built by aaPanel can be configured here, but aaPanel updates them.
 
 - Panel accounts share full root-level access; there are no roles or per-site permissions (no reseller / multi-tenant accounts).
 - The Mail page manages an MTA that is already installed (sendmail on the default stack, or postfix); it does not install a mail server. Outbound port 25 must be open at the provider for external delivery.

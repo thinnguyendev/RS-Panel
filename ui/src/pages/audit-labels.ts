@@ -104,6 +104,13 @@ export const LABELS: Record<string, string> = {
   docker_pull: 'Pulled image',
   ssh_key_add: 'Added SSH key',
   ssh_key_delete: 'Removed SSH key',
+  software_change: 'Changed software',
+  software_service: 'Controlled software',
+  software_config: 'Edited software settings',
+  node_change: 'Changed Node.js',
+  wordpress_install: 'Installed WordPress',
+  wordpress_version: 'Changed WordPress version',
+  wordpress_settings: 'Edited WordPress settings',
   ip_ban: 'Banned address',
   ip_unban: 'Unbanned address',
 };

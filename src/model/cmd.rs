@@ -144,3 +144,25 @@ pub async fn run_ok(
         ))
     }
 }
+
+/// Run a program outside the panel's read-only sandbox, as a transient unit.
+/// Arguments are passed as-is, never through a shell.
+pub async fn outside(argv: &[&str], input: Option<&str>, timeout: Duration) -> Res<CmdOut> {
+    let mut args = vec!["--wait", "--collect", "--pipe", "--quiet", "--setenv=LC_ALL=C.UTF-8"];
+    args.extend_from_slice(argv);
+    run_full(std::path::Path::new("."), "systemd-run", &args, &[], Some(input.unwrap_or("")), timeout).await
+}
+
+/// Write a system file the sandbox cannot reach. An existing file keeps its
+/// owner and mode; `None` removes it.
+pub async fn write_system_file(path: &str, content: Option<&str>) -> Res<()> {
+    let script = match content {
+        Some(_) => "umask 022; mkdir -p -- \"$(dirname -- \"$1\")\" && cat > \"$1\"",
+        None => "rm -f -- \"$1\"",
+    };
+    let out = outside(&["/bin/sh", "-c", script, "sh", path], content, Duration::from_secs(30)).await?;
+    if out.success {
+        return Ok(());
+    }
+    Err(AppError::new(StatusCode::BAD_GATEWAY, format!("cannot write {path}: {}", out.error_text())))
+}

@@ -131,6 +131,11 @@ impl Db {
                 notified INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_alerts_key ON alerts(key, resolved_at);
+            CREATE TABLE IF NOT EXISTS alert_reads (
+                alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                PRIMARY KEY (alert_id, user_id)
+            );
             "#,
         )?;
         Ok(())
@@ -543,34 +548,23 @@ impl Db {
         Ok(n as i64)
     }
 
-    pub fn alerts_active(&self, limit: i64) -> Res<Vec<serde_json::Value>> {
-        let c = self.conn.lock().unwrap();
-        let mut st = c.prepare(
-            "SELECT id, ts, key, severity, title, detail, notified FROM alerts WHERE resolved_at IS NULL ORDER BY id DESC LIMIT ?",
-        )?;
-        let rows = st
-            .query_map(params![limit], |r| {
-                Ok(serde_json::json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "ts": r.get::<_, String>(1)?,
-                    "key": r.get::<_, String>(2)?,
-                    "severity": r.get::<_, String>(3)?,
-                    "title": r.get::<_, String>(4)?,
-                    "detail": r.get::<_, Option<String>>(5)?,
-                    "notified": r.get::<_, i64>(6)? != 0,
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+    pub fn alerts_active(&self, user_id: i64, limit: i64) -> Res<Vec<serde_json::Value>> {
+        self.alerts_where("resolved_at IS NULL", user_id, limit)
     }
 
-    pub fn alerts_history(&self, limit: i64) -> Res<Vec<serde_json::Value>> {
+    pub fn alerts_history(&self, user_id: i64, limit: i64) -> Res<Vec<serde_json::Value>> {
+        self.alerts_where("1", user_id, limit)
+    }
+
+    fn alerts_where(&self, cond: &str, user_id: i64, limit: i64) -> Res<Vec<serde_json::Value>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare(
-            "SELECT id, ts, key, severity, title, detail, resolved_at, notified FROM alerts ORDER BY id DESC LIMIT ?",
-        )?;
+        let mut st = c.prepare(&format!(
+            "SELECT id, ts, key, severity, title, detail, resolved_at, notified, \
+             EXISTS(SELECT 1 FROM alert_reads r WHERE r.alert_id=alerts.id AND r.user_id=?1) \
+             FROM alerts WHERE {cond} ORDER BY id DESC LIMIT ?2"
+        ))?;
         let rows = st
-            .query_map(params![limit], |r| {
+            .query_map(params![user_id, limit], |r| {
                 Ok(serde_json::json!({
                     "id": r.get::<_, i64>(0)?,
                     "ts": r.get::<_, String>(1)?,
@@ -580,10 +574,33 @@ impl Db {
                     "detail": r.get::<_, Option<String>>(5)?,
                     "resolved_at": r.get::<_, Option<String>>(6)?,
                     "notified": r.get::<_, i64>(7)? != 0,
+                    "read": r.get::<_, bool>(8)?,
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Set or clear the read mark of one user; no ids means every alert.
+    pub fn alerts_mark(&self, user_id: i64, ids: &[i64], read: bool) -> Res<()> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        if ids.is_empty() {
+            if read {
+                tx.execute("INSERT OR IGNORE INTO alert_reads(alert_id, user_id) SELECT id, ? FROM alerts", params![user_id])?;
+            } else {
+                tx.execute("DELETE FROM alert_reads WHERE user_id=?", params![user_id])?;
+            }
+        }
+        for id in ids {
+            if read {
+                tx.execute("INSERT OR IGNORE INTO alert_reads(alert_id, user_id) SELECT id, ? FROM alerts WHERE id=?", params![user_id, id])?;
+            } else {
+                tx.execute("DELETE FROM alert_reads WHERE user_id=? AND alert_id=?", params![user_id, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn mark_alert_notified(&self, id: i64) -> Res<()> {
@@ -598,6 +615,7 @@ impl Db {
             "DELETE FROM alerts WHERE resolved_at IS NOT NULL AND id NOT IN (SELECT id FROM alerts ORDER BY id DESC LIMIT ?)",
             params![keep],
         )?;
+        c.execute("DELETE FROM alert_reads WHERE alert_id NOT IN (SELECT id FROM alerts)", [])?;
         Ok(())
     }
 

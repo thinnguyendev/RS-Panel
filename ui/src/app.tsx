@@ -6,6 +6,7 @@ import Auth from './pages/auth';
 import { resolvedTheme, setPref, useMedia, usePrefs } from './prefs';
 import { go, href, onPrepare, useRoute, type Route } from './router';
 import { closeAllDialogs, Dialog, DialogHost, Empty, Icon, IconButton, MenuButton, openDialog, Skeleton, SnackHost, type IconName } from './ui';
+import { Notifications } from './ui/notifications';
 import { jobEvents, openJob, type Job } from './ui/shared';
 
 type Loader = () => Promise<{ default: ComponentType }>;
@@ -23,6 +24,7 @@ const PAGES: Record<string, Loader> = {
   ftp: () => import('./pages/ftp'),
   terminal: () => import('./pages/terminal'),
   docker: () => import('./pages/docker'),
+  software: () => import('./pages/software'),
   services: () => import('./pages/services'),
   processes: () => import('./pages/processes'),
   cron: () => import('./pages/cron'),
@@ -37,7 +39,7 @@ const PAGES: Record<string, Loader> = {
   settings: () => import('./pages/settings'),
 };
 /** Addresses used by earlier versions of the panel. */
-const MOVED: Record<string, string> = { plugins: '/services', apps: '/docker' };
+const MOVED: Record<string, string> = { plugins: '/software', apps: '/docker' };
 const LAZY = Object.fromEntries(Object.entries(PAGES).map(([k, load]) => [k, lazy(load)]));
 const FILL = new Set(['terminal', 'logs']);
 onPrepare((r: Route) => PAGES[r.parts[0] ?? '']?.() ?? Promise.resolve());
@@ -99,7 +101,6 @@ function Frame({ onLogout }: { onLogout: () => void }) {
   const wide = useMedia('(min-width: 1200px)');
   const phone = useMedia('(max-width: 599px)');
   const rail = prefs.nav === 'auto' ? !wide : prefs.nav === 'rail';
-  const alerts = useApi<{ active: unknown[] }>('alerts', 60_000);
   const main = useRef<HTMLElement>(null);
 
   const key = route.parts[0] ?? '';
@@ -131,7 +132,6 @@ function Frame({ onLogout }: { onLogout: () => void }) {
   }, []);
 
   const logout = async () => { await POST('auth/logout'); clearCache(); onLogout(); };
-  const count = alerts.data?.active.length ?? 0;
   const search = () => openPalette(groups.flatMap((g) => g.items));
   const theme = resolvedTheme();
   const themeItem = { label: theme === 'dark' ? 'Light theme' : 'Dark theme', icon: (theme === 'dark' ? 'light_mode' : 'dark_mode') as IconName, onClick: () => setPref('theme', theme === 'dark' ? 'light' : 'dark') };
@@ -160,7 +160,7 @@ function Frame({ onLogout }: { onLogout: () => void }) {
         <span className="grow" />
         <RunningJobs />
         {phone ? <IconButton icon="search" label="Search" onClick={search} /> : <button type="button" className="find" onClick={search}><Icon name="search" /><span className="grow">Search</span><kbd>Ctrl K</kbd></button>}
-        <span className="badge-wrap"><IconButton icon="notifications" label={count ? `${count} open alerts` : 'Alerts'} onClick={() => go('/alerts')} />{count > 0 && <span className="badge num">{count}</span>}</span>
+        <Notifications />
         {!phone && <IconButton icon={themeItem.icon} label={themeItem.label} onClick={themeItem.onClick} />}
         {!phone && <MenuButton label={`Account: ${username}`} icon="person" items={[{ label: `${username} · settings`, icon: 'settings', href: '#/settings' }, { label: 'Activity', icon: 'history', href: '#/audit' }, { label: 'Sign out', icon: 'logout', onClick: logout }]} />}
       </header>

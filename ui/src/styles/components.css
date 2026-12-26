@@ -278,3 +278,22 @@ a.stat:hover { text-decoration: none; background: var(--md-sys-color-surface-con
 .bars > * { position: relative; display: flex; gap: 12px; justify-content: space-between; padding: 4px 8px; border-radius: var(--md-sys-shape-corner-extra-small); overflow: hidden; color: inherit; inline-size: 100%; }
 .bars > * > i { position: absolute; inset: 0; transform-origin: left; background: var(--md-sys-color-secondary-container); z-index: 0; }
 .bars > * > span { position: relative; z-index: 1; }
+
+/* Notification list: the menu surface with a fixed header and footer. */
+.notes { inline-size: 380px; padding: 0; overflow: hidden; font: var(--text); }
+.notes:popover-open { display: flex; flex-direction: column; max-block-size: min(560px, calc(100dvh - 72px)); }
+.notes > header, .notes > footer { flex: none; display: flex; align-items: center; min-block-size: 44px; padding-inline: 16px 4px; }
+.notes > footer { justify-content: center; padding-inline: 4px; border-block-start: 1px solid var(--md-sys-color-outline-variant); }
+.notes > header { border-block-end: 1px solid var(--md-sys-color-outline-variant); }
+.notes h2 { font: var(--text-strong); }
+.notes ul { flex: 1; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; }
+.notes li { position: relative; display: flex; align-items: center; padding-inline-end: 4px; }
+.notes li + li { border-block-start: 1px solid var(--md-sys-color-outline-variant); }
+.notes li > a { flex: 1; min-inline-size: 0; display: flex; gap: 12px; padding: 10px 8px 10px 16px; color: inherit; text-decoration: none; }
+.notes li > a:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.notes li > a:focus-visible { outline-offset: -3px; }
+.notes .two { display: flex; flex-direction: column; min-inline-size: 0; overflow-wrap: anywhere; }
+.notes li:not(.unread) .strong { font-weight: 400; }
+.notes li.unread::before { content: ''; position: absolute; inset-inline-start: 5px; inset-block-start: 17px; inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--md-sys-color-primary); }
+.note-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.note-icon { flex: none; color: var(--tone); }

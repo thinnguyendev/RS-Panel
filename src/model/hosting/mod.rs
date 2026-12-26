@@ -79,7 +79,7 @@ pub fn hosting_public_ip(state: &State) -> Option<IpAddr> {
     state.cfg.public_ip()
 }
 
-fn valid_domain(d: &str) -> bool {
+pub fn valid_domain(d: &str) -> bool {
     crate::model::caddy::valid_host(d) || d.parse::<IpAddr>().is_ok()
 }
 
@@ -317,7 +317,7 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
         out.push_str("    index index.html index.htm index.php;\n\n");
         out.push_str(&render_locations(site));
-        out.push_str(&render_headers(&site.name));
+        out.push_str(&render_logs(h, &site.name));
         out.push_str("}\n\n");
     }
 
@@ -339,10 +339,19 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n");
         out.push_str("    index index.html index.htm index.php;\n\n");
         out.push_str(&render_locations(site));
-        out.push_str(&render_headers(&site.name));
+        out.push_str(&render_logs(h, &site.name));
         out.push_str("}\n");
     }
     Ok(out)
+}
+
+/// FPM socket of a site's PHP version ("84"), or of the newest installed one.
+fn php_socket(version: &str) -> String {
+    let all = crate::model::software::php_versions();
+    all.iter()
+        .find(|v| version.is_empty() || v.0 == version)
+        .map(|v| v.3.clone())
+        .unwrap_or_else(|| format!("/tmp/php-cgi-{}.sock", if version.is_empty() { "84" } else { version }))
 }
 
 fn render_locations(site: &Site) -> String {
@@ -354,7 +363,7 @@ fn render_locations(site: &Site) -> String {
         "php" => {
             out.push_str("    # PHP-FPM\n");
             out.push_str("    location ~ [^/]\\.php(/|$) {\n        try_files $uri =404;\n");
-            out.push_str(&format!("        fastcgi_pass unix:/tmp/php-cgi-{}.sock;\n", if site.php_version.is_empty() { "84" } else { &site.php_version }));
+            out.push_str(&format!("        fastcgi_pass unix:{};\n", php_socket(&site.php_version)));
             out.push_str("        fastcgi_index index.php;\n        include fastcgi_params;\n");
             out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        include pathinfo.conf;\n    }\n");
             out.push_str("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n");
@@ -384,8 +393,9 @@ fn render_locations(site: &Site) -> String {
     out
 }
 
-fn render_headers(name: &str) -> String {
-    format!("    access_log /www/wwwlogs/{name}.log;\n    error_log /www/wwwlogs/{name}.error.log;\n")
+fn render_logs(h: &HostingCfg, name: &str) -> String {
+    let dir = h.logs_dir.trim_end_matches('/');
+    format!("    access_log {dir}/{name}.log;\n    error_log {dir}/{name}.error.log;\n")
 }
 
 fn esc_html(s: &str) -> String {
