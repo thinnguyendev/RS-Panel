@@ -19,6 +19,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
 | **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. Table sizes, restore from a dump (the current data is dumped first), dump upload, and database users: list, change password, delete. |
 | **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. Edit, pause and resume jobs, or run one now and watch its output. |
+| **Website protection** | A web application firewall inside Nginx. Refuses requests for secret files (`.env`, `.git`, keys, dumps, configuration copies), SQL injection, scripts, `../` and Log4Shell in the address, attack tools, AI training crawlers and SEO crawlers; optionally AI assistants, scripts and requests without a User-Agent. Off, Watch (only log) or Block for each website, also for imported ones. Own crawlers, paths and exceptions, a list of recent matches, and a Fail2Ban jail for repeat attackers. Request bodies are not inspected, and a crawler that imitates a browser is not recognised. |
 | **Firewall** | UFW rules for ports, ranges and lists, incoming or outgoing, by address, interface and protocol, with logging; block up to 100 addresses at once; default policy and log level. Turning it on first opens SSH (its real port), the panel, accounts and websites. You cannot block your own address, and ports that Docker opens past the firewall are pointed out. |
 | **Attack protection** | Fail2Ban jails for SSH, the panel's sign-in, website scanners, WordPress sign-ins and repeat offenders, with trusted addresses and longer bans each time; request and connection limits per visitor in Nginx; real visitor addresses behind Cloudflare; kernel settings against connection floods. Jails you made yourself are left alone. |
 | **Vulnerabilities** | Compares installed software (Nginx, PHP, databases, OpenSSL, OpenSSH, Docker, Node.js, WordPress and more) with public CVE data twice a day and warns about new ones, first of all those already used in attacks. |
@@ -249,6 +250,7 @@ rspanel user rename OLD NEW       # rename an account
 rspanel totp disable [USER]       # emergency 2FA recovery
 rspanel captcha show|off          # captcha recovery, works on a running panel
 rspanel protect on|off            # Fail2Ban for SSH, the panel and repeat offenders
+rspanel waf block|watch|off       # website protection for every website, also new ones
 rspanel default-page on|off       # neutral answer for domains without a website
 
 rspanel entrance show             # print the current secret entrance + URL
@@ -306,6 +308,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Databases: `GET /api/databases`, `POST /api/databases/mysql|postgres`, `DELETE /api/databases/mysql|postgres/{name}`, `POST /api/databases/.../{name}/backup`, `GET /api/databases/backups`
 - Cron: `GET|POST /api/cron`, `DELETE /api/cron?line=...`
 - Firewall: `GET /api/firewall`, `POST /api/firewall/rules`, `DELETE /api/firewall/rules/{n}` (body: the rule as shown), `POST /api/firewall/{toggle,block}`, `PUT /api/firewall/policy`
+- Website protection: `GET|PUT /api/waf`
 - Attack protection: `GET|PUT /api/shield`, `POST /api/shield/install/{ufw,fail2ban}`; vulnerabilities: `GET|PUT /api/cve`, `POST /api/cve/scan`
 - Requests of every website: `GET /api/sites-traffic`; downloads to the server: `GET|POST /api/files/fetch`, `DELETE /api/files/fetch/{id}`
 - FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
@@ -429,6 +432,7 @@ src/
     services.rs        systemd unit management (allow-list)
     databases.rs       MariaDB/PostgreSQL list/create/drop/backup
     cron.rs            root crontab parse/validate/add/delete
+    waf.rs             website protection: Nginx rules, their log
     firewall.rs        UFW status/add/delete (IPv4+IPv6 pairs)
     ftp.rs             Pure-FTPd account management
     caddy.rs           optional Caddyfile generation + reload

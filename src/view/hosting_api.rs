@@ -11,7 +11,7 @@ use crate::view::http::AuthUser;
 use crate::model::config::State as SharedState;
 use crate::model::err::{AppError, Res};
 use crate::model::hosting::{self, Site};
-use crate::model::{cloudflare, files, firewall, shield};
+use crate::model::{cloudflare, files, firewall, shield, waf};
 
 fn hosting_required(state: &SharedState) -> Res<()> {
     if state.cfg.hosting.is_some() {
@@ -650,6 +650,17 @@ pub async fn shield_put(State(state): State<SharedState>, user: AuthUser, Json(r
     shield::save(&state, req).await?;
     state.db.audit(&user.username, "attack_protection", &text)?;
     Ok(Json(shield::view(&state).await?))
+}
+
+pub async fn waf_get(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
+    Ok(Json(waf::view(&state).await?))
+}
+
+pub async fn waf_put(State(state): State<SharedState>, user: AuthUser, Json(req): Json<waf::Waf>) -> Res<Json<Value>> {
+    let text = serde_json::to_string(&req).unwrap_or_default();
+    waf::save(&state, req).await?;
+    state.db.audit(&user.username, "website_protection", &text)?;
+    Ok(Json(waf::view(&state).await?))
 }
 
 /// The two programs the firewall pages need.

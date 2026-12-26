@@ -32,6 +32,7 @@ Account
 
 Sign-in protection
   protect on|off             Fail2Ban for SSH, the panel and repeat offenders
+  waf block|watch|off        Website protection for every website, also new ones
   default-page on|off        Answer domains without a website with a neutral page
   captcha show               Print the captcha in use
   captcha off                Turn the captcha off (recovery; works at once)
@@ -82,6 +83,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         "user" => user(rest).await,
         "totp" => totp(rest).await,
         "protect" => protect(rest).await,
+        "waf" => website_protection(rest).await,
         "default-page" => default_page(rest).await,
         "captcha" => captcha(rest),
         "entrance" => entrance(rest).await,
@@ -373,6 +375,22 @@ async fn default_page(rest: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn website_protection(rest: &[String]) -> anyhow::Result<()> {
+    use crate::model::waf::{set_all, Mode};
+    let mode = match rest.first().map(String::as_str) {
+        Some("block") => Mode::Block,
+        Some("watch") => Mode::Watch,
+        Some("off") => Mode::Off,
+        _ => anyhow::bail!("usage: rspanel waf block|watch|off"),
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let state = crate::model::config::AppState::new(load_config()?.1).await?;
+    let n = set_all(&state, mode).await?;
+    state.db.audit("cli", "website_protection", &rest[0])?;
+    println!("website protection is set to {} for {n} websites and for new ones", rest[0]);
+    Ok(())
+}
+
 /// The jails every server should have; the rest is chosen in the panel.
 async fn protect(rest: &[String]) -> anyhow::Result<()> {
     use crate::model::shield;
@@ -386,7 +404,7 @@ async fn protect(rest: &[String]) -> anyhow::Result<()> {
     let old = shield::load(&state);
     let mut s = shield::Shield { panel: on, repeat: on, ..old.clone() };
     if !on {
-        (s.ssh, s.web, s.wordpress) = (false, false, false);
+        (s.ssh, s.web, s.wordpress, s.waf) = (false, false, false, false);
     } else if shield::view(&state).await?["ssh_elsewhere"] == false {
         s.ssh = true;
     }

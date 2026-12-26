@@ -1,7 +1,7 @@
 import { POST, useApi } from '../api';
 import { fmtBytes, fmtDuration, plural } from '../format';
 import { useQueryState } from '../router';
-import { confirm, Dialog, Facts, IconButton, Load, openDialog, Panel, Search, Table, toast } from '../ui';
+import { confirm, CopyButton, Dialog, Facts, IconButton, Load, openDialog, Panel, Search, Table, toast } from '../ui';
 import { useState } from 'react';
 
 export default function Processes() {
@@ -17,14 +17,14 @@ export default function Processes() {
   return (
     <Panel title="Processes" meta={q.data && `busiest ${plural(q.data.processes.length, 'process', 'processes')}`} actions={<><Search value={find} onChange={setFind} /><IconButton icon={live ? 'pause' : 'play_arrow'} label={live ? 'Pause updates' : 'Resume updates'} onClick={() => setLive(!live)} /></>}>
       <Load q={q} rows={12}>{(d) => <Table rows={d.processes} id={(p) => p.pid} sort={[1, -1]} limit={150} filter={[find, (p) => `${p.name} ${p.command} ${p.user} ${p.pid}`]}
-        onOpen={(p) => { openDialog((close) => <Dialog title={p.name} meta={`PID ${p.pid}`} close={close}><Facts items={[['User', p.user], ['CPU', `${p.cpu.toFixed(1)}%`], ['Memory', fmtBytes(p.mem)], ['Running for', fmtDuration(Math.max(0, Date.now() / 1000 - p.started))]]} /><div className="mono break">{p.command || p.name}</div></Dialog>); }}
+        onOpen={(p) => { openDialog((close) => <Dialog title={p.name} meta={`PID ${p.pid}`} close={close}><Facts items={[['User', p.user], ['CPU', `${p.cpu.toFixed(1)}%`], ['Memory', fmtBytes(p.mem)], ['Running for', fmtDuration(Math.max(0, Date.now() / 1000 - p.started))]]} /><pre className="command" tabIndex={0}>{p.command || p.name}</pre><div className="row"><CopyButton text={p.command || p.name} label="Copy command" /></div></Dialog>); }}
         columns={[
-          { head: 'Name', sort: (p) => p.name, cell: (p) => p.name },
+          { head: 'Name', sort: (p) => p.name, cell: (p) => <span className="cap" title={p.name}>{p.name}</span> },
           { head: 'CPU', end: true, sort: (p) => p.cpu, cell: (p) => `${p.cpu.toFixed(1)}%` },
           { head: 'Memory', end: true, sort: (p) => p.mem, cell: (p) => fmtBytes(p.mem) },
           { head: 'User', sort: (p) => p.user, cell: (p) => p.user },
           { head: 'PID', end: true, sort: (p) => p.pid, cell: (p) => p.pid },
-          { head: 'Command', grow: true, wideOnly: true, cell: (p) => <span className="mono muted">{p.command}</span> },
+          { head: 'Command', grow: true, wideOnly: true, cell: (p) => <span className="mono muted line">{p.command}</span> },
         ]} actions={(p) => [{ label: 'Stop', icon: 'close', onClick: () => signal(p, 'TERM') }, { label: 'Force stop', icon: 'block', danger: true, onClick: () => signal(p, 'KILL') }]} />}</Load>
     </Panel>
   );

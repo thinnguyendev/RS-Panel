@@ -262,6 +262,14 @@ pub async fn block(list: &[String], comment: &str, me: Option<IpAddr>) -> Res<Va
             return Err(AppError::bad(format!("{a} is not an address or network")));
         }
         not_me(a, me)?;
+        if let Ok(ip) = a.parse::<IpAddr>() {
+            if crate::model::shield::CLOUDFLARE.iter().any(|n| net::contains(n, ip)) {
+                return Err(AppError::bad(format!("{a} belongs to Cloudflare, so many of your visitors come through it. Turn on “Real addresses behind Cloudflare” to see and block the visitor instead")));
+            }
+            if ip.is_loopback() {
+                return Err(AppError::bad(format!("{a} is this server itself")));
+            }
+        }
     }
     for a in &list {
         add_rule(&RuleReq { action: "deny".into(), from: a.clone(), comment: comment.into(), ..Default::default() }, me).await?;

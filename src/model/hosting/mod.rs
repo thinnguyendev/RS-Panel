@@ -141,7 +141,7 @@ fn scan_vhost(content: &str) -> VhostScan {
 
 /// `sites.json` is read, changed and written as a whole, so only one request
 /// may do that at a time.
-static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Folders that must never become a website: publishing them would expose the
 /// system, and taking them over would break it.
@@ -319,6 +319,11 @@ fn cert_dir(h: &HostingCfg, name: &str) -> PathBuf {
     Path::new(&h.cert_dir).join(name)
 }
 
+/// Where a website's Nginx configuration is.
+pub fn site_file(state: &State, name: &str) -> Option<PathBuf> {
+    state.cfg.hosting.as_ref().map(|h| vhost_path(h, name))
+}
+
 fn vhost_path(h: &HostingCfg, name: &str) -> PathBuf {
     Path::new(&h.vhost_dir).join(format!("{name}.conf"))
 }
@@ -437,7 +442,8 @@ fn render_locations(site: &Site, owner: Option<i64>) -> String {
         }
         "proxy" => {
             out.push_str("    location / {\n");
-            out.push_str(&format!("        proxy_pass {};\n", site.proxy_target));
+            let scheme = if site.proxy_target.contains("://") { "" } else { "http://" };
+            out.push_str(&format!("        proxy_pass {scheme}{};\n", site.proxy_target));
             out.push_str("        proxy_http_version 1.1;\n");
             out.push_str("        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n");
             out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n");
@@ -713,7 +719,10 @@ pub async fn write_vhost(state: &State, site: &Site) -> Res<()> {
     } else {
         validate_site_input(site)?;
     }
-    let content = render_vhost(state, site)?;
+    let mut content = render_vhost(state, site)?;
+    if site.state == "active" {
+        content = crate::model::waf::protect(state, &site.name, &content);
+    }
     let path = vhost_path(h, &site.name);
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -836,6 +845,7 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
     if site.ssl {
         ensure_cert_placeholder(state, &site).await?;
     }
+    crate::model::waf::adopt(state, &site.name).await?;
     write_vhost_checked(state, &site).await?;
     let mut sites = read_meta(state)?;
     sites.push(site.clone());
@@ -917,6 +927,7 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<V
     }
     let _ = tokio::fs::remove_file(state_dir(state).join(format!("{name}.html"))).await;
     remove_vhost(state, &name).await?;
+    crate::model::waf::forget(state, &name);
     // Only delete certificate files for sites whose certificate directory is
     // owned by this panel entry; imported sites often share/renew their certs
     // externally, so those are left in place.
@@ -1015,7 +1026,8 @@ pub async fn set_state(state: &State, name: &str, new_state: &str, message: &str
         if updated.managed {
             write_vhost_checked(state, &updated).await?;
         } else if orig.exists() {
-            let content = tokio::fs::read_to_string(&orig).await?;
+            // The protection may have been changed while the site was paused.
+            let content = crate::model::waf::protect(state, &name, &tokio::fs::read_to_string(&orig).await?);
             write_content_checked(state, &vpath, &content).await?;
             let _ = tokio::fs::remove_file(&orig).await;
         } else if !vpath.exists() {

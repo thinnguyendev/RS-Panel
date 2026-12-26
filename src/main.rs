@@ -72,6 +72,11 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
         tokio::spawn(async move { model::cve::run(s).await });
     }
 
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::waf::run(s).await });
+    }
+
     model::pages::write_all(&state).ok();
     {
         let s = state.clone();
@@ -222,6 +227,7 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/firewall/block", post(view::hosting_api::firewall_block))
         .route("/firewall/policy", axum::routing::put(view::hosting_api::firewall_policy))
         .route("/shield", get(view::hosting_api::shield_get).put(view::hosting_api::shield_put))
+        .route("/waf", get(view::hosting_api::waf_get).put(view::hosting_api::waf_put))
         .route("/shield/install/{name}", post(view::hosting_api::protect_install))
         .route("/cve", get(view::system_api::cve_get).put(view::system_api::cve_put))
         .route("/cve/scan", post(view::system_api::cve_scan))

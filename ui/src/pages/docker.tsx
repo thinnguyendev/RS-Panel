@@ -23,7 +23,7 @@ function Containers() {
       <Load q={q}>{(d) => <Table rows={d.containers} id={(c) => c.id} filter={[find, (c) => `${c.name} ${c.image} ${c.project} ${c.ports.join(' ')}`]} onOpen={(c) => { openDialog((close) => <StatsDialog c={c} close={close} />); }} empty={<Empty icon="deployed_code" title="No containers" />} columns={[
         { head: 'Name', sort: (c) => c.name, cell: (c) => <Two a={c.name} b={c.project} /> },
         { head: 'State', sort: (c) => c.state, cell: (c) => <Status tone={TONE[c.state]}>{c.status}</Status> },
-        { head: 'Image', grow: true, sort: (c) => c.image, cell: (c) => <span className="mono">{c.image}</span> },
+        { head: 'Image', grow: true, sort: (c) => c.image, cell: (c) => <span className="mono line" title={c.image}>{c.image}</span> },
         { head: 'Ports', cell: (c) => { const p: string[] = c.ports.filter((x: string) => x.includes('->')); return p.length ? <span className="mono" title={p.join('\n')}>{p[0]!.replace('0.0.0.0:', '')}{p.length > 1 && ` +${p.length - 1}`}</span> : ''; } },
       ]} actions={(c) => { const on = c.state === 'running'; return [
         { label: 'Logs', icon: 'receipt_long', main: true, onClick: () => openLog(c.name, `docker/containers/${c.id}/logs?tail=500`, (r) => r.logs ?? '', c.image) },

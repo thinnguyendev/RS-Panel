@@ -24,6 +24,7 @@ export const LABELS: Record<string, string> = {
   app_action: 'App action',
   file_write: 'Edited file',
   file_fetch: 'Downloaded a file to the server',
+  website_protection: 'Changed website protection',
   attack_protection: 'Changed attack protection',
   firewall_policy: 'Changed firewall defaults',
   firewall_block: 'Blocked addresses',

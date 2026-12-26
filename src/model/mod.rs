@@ -49,4 +49,5 @@ pub mod sshkeys;
 pub mod sysmon;
 pub mod terminal;
 pub mod traffic;
+pub mod waf;
 pub mod wordpress;

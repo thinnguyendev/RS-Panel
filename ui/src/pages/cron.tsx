@@ -54,12 +54,12 @@ export default function Cron() {
     <Panel title="Cron jobs" meta={q.data && plural(q.data.jobs.length, 'job')} actions={<><Search value={find} onChange={setFind} /><Button icon="add" kind="filled" onClick={() => edit()}>New job</Button></>}>
       <Load q={q}>{(d) => <Table rows={d.jobs} id={(j) => j.line} filter={[find, (j) => `${j.command} ${j.comment}`]} onOpen={edit} empty={<Empty icon="schedule" title="No cron jobs" action={<Button kind="tonal" onClick={() => edit()}>New job</Button>}>Run a command on a schedule.</Empty>} columns={[
         { head: 'When', cell: (j) => <Two a={describe(j.schedule)} b={describe(j.schedule) !== j.schedule && <span className="mono">{j.schedule}</span>} /> },
-        { head: 'Command', grow: true, cell: (j) => <Two a={<span className="mono" style={{ fontWeight: 400 }}>{j.command}</span>} b={j.comment} /> },
+        { head: 'Command', grow: true, cell: (j) => <Two a={<span className="mono line" style={{ fontWeight: 400 }} title={j.command}>{j.command}</span>} b={j.comment} /> },
         { head: 'On', cell: (j) => <Switch hideLabel label="Enabled" checked={j.enabled} onChange={async (enabled) => { await POST('cron/toggle', { line: j.line, enabled }); await q.reload(); }} /> },
       ]} actions={(j) => [
-        { label: 'Run now', icon: 'play_arrow', main: true, onClick: async () => { if (await confirm({ title: 'Run this command now?', body: <span className="mono">{j.command}</span>, action: 'Run' })) await startJob(POST('cron/run', { line: j.line })); } },
+        { label: 'Run now', icon: 'play_arrow', main: true, onClick: async () => { if (await confirm({ title: 'Run this command now?', body: <pre className="command">{j.command}</pre>, action: 'Run' })) await startJob(POST('cron/run', { line: j.line })); } },
         { label: 'Edit', icon: 'edit', onClick: () => edit(j) },
-        { label: 'Delete', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: 'Delete this job?', body: <span className="mono">{j.command}</span>, action: 'Delete', danger: true })) { await DEL(`cron?line=${enc(j.line)}`); toast('Job deleted'); await q.reload(); } } },
+        { label: 'Delete', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: 'Delete this job?', body: <pre className="command">{j.command}</pre>, action: 'Delete', danger: true })) { await DEL(`cron?line=${enc(j.line)}`); toast('Job deleted'); await q.reload(); } } },
       ]} />}</Load>
     </Panel>
   );
