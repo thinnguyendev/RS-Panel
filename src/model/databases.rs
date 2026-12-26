@@ -11,7 +11,7 @@ use crate::model::err::{AppError, Res};
 
 const T: Duration = Duration::from_secs(60);
 
-fn valid_db_name(name: &str) -> bool {
+pub fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
@@ -106,13 +106,13 @@ pub async fn list(state: &State) -> Res<Value> {
             }
         }
     }
+    let error = out.remove("mysql_error");
     let databases: Vec<Value> = dbs
         .iter()
         .map(|d| json!({ "name": d, "size": sizes.get(d).copied().unwrap_or(0) }))
         .collect();
-    let _ = &mut out;
     Ok(json!({
-        "mysql": { "available": true, "databases": databases, "users": users },
+        "mysql": { "available": error.is_none(), "error": error, "databases": databases, "users": users },
         "postgres": postgres_summary().await,
     }))
 }
@@ -133,7 +133,7 @@ async fn postgres_summary() -> Value {
             "--",
             "psql",
             "-Atc",
-            "SELECT datname FROM pg_database WHERE datistemplate=false AND datname<>'postgres' ORDER BY datname",
+            "SELECT datname, pg_database_size(datname) FROM pg_database WHERE datistemplate=false AND datname<>'postgres' ORDER BY datname",
         ],
         Duration::from_secs(20),
     )
@@ -141,12 +141,16 @@ async fn postgres_summary() -> Value {
     let mut dbs: Vec<Value> = Vec::new();
     if let Ok(o) = out {
         for line in o.stdout.lines() {
-            if !line.trim().is_empty() {
-                dbs.push(json!({ "name": line.trim() }));
+            if let Some((name, size)) = line.trim().rsplit_once('|') {
+                dbs.push(json!({ "name": name, "size": size.parse::<u64>().ok() }));
             }
         }
     }
-    json!({ "available": true, "databases": dbs })
+    let users: Vec<Value> = psql("SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname<>'postgres' ORDER BY 1")
+        .await
+        .map(|t| t.lines().map(|u| json!({ "user": u.trim() })).collect())
+        .unwrap_or_default();
+    json!({ "available": true, "databases": dbs, "users": users })
 }
 
 #[derive(Deserialize)]
@@ -202,13 +206,13 @@ pub async fn backup(state: &State, name: &str) -> Res<Value> {
     let env = mysql_env(password);
     let dir = state.cfg.data_path("backups");
     tokio::fs::create_dir_all(&dir).await?;
-    let file_name = format!("{}-{}.sql", name, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let file_name = format!("{}-{}.sql", dump_stem(name), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
     let path = dir.join(&file_name);
     let out = crate::model::cmd::run_env(
         "sh",
         &["-c", &format!("mysqldump -u '{}' --single-transaction --routines --triggers '{}' > '{}'", user, name, path.display())],
         &env,
-        Duration::from_secs(600),
+        Duration::from_secs(3600),
     )
     .await?;
     if !out.success {
@@ -267,12 +271,12 @@ pub async fn backup_pg(state: &State, name: &str) -> Res<Value> {
     }
     let dir = state.cfg.data_path("backups");
     tokio::fs::create_dir_all(&dir).await?;
-    let file_name = format!("{}-{}.sql", name, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let file_name = format!("{}-{}.sql", dump_stem(name), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
     let path = dir.join(&file_name);
     let out = crate::model::cmd::run(
         "sh",
-        &["-c", &format!("runuser -u postgres -- pg_dump '{}' > '{}'", name, path.display())],
-        Duration::from_secs(600),
+        &["-c", &format!("runuser -u postgres -- pg_dump --clean --if-exists '{}' > '{}'", name, path.display())],
+        Duration::from_secs(3600),
     )
     .await?;
     if !out.success {
@@ -315,4 +319,136 @@ pub async fn backups(state: &State) -> Res<Vec<BackupFile>> {
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     Ok(out)
+}
+
+/// File-name stem of a dump: `$` is legal in a database name but not in a
+/// backup name.
+pub fn dump_stem(name: &str) -> String {
+    name.replace('$', "_")
+}
+
+fn sql_str(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+fn check_password(pw: &str) -> Res<()> {
+    if pw.len() < 8 || pw.len() > 128 || pw.chars().any(char::is_control) {
+        return Err(AppError::bad("password must be 8-128 characters"));
+    }
+    Ok(())
+}
+
+/// Accounts the panel must never modify: its own admin and system users.
+fn check_user(state: &State, engine: &str, user: &str) -> Res<()> {
+    let admin = state.cfg.mysql.as_ref().map(|c| c.user.as_str()).unwrap_or("root");
+    let reserved = match engine {
+        "mysql" => matches!(user, "root" | "mysql" | "mariadb.sys") || user == admin,
+        "postgres" => user == "postgres" || user.starts_with("pg_"),
+        _ => return Err(AppError::bad("unknown database engine")),
+    };
+    if !valid_user_name(user) || reserved {
+        return Err(AppError::bad("this account cannot be managed here"));
+    }
+    Ok(())
+}
+
+fn valid_db_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 60 && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '%' | ':' | '-' | '_' | '/'))
+}
+
+pub async fn set_user_password(state: &State, engine: &str, user: &str, host: &str, password: &str) -> Res<()> {
+    check_user(state, engine, user)?;
+    check_password(password)?;
+    if engine == "mysql" {
+        if !valid_db_host(host) {
+            return Err(AppError::bad("invalid host"));
+        }
+        mysql(state, &format!("ALTER USER '{user}'@'{host}' IDENTIFIED BY {};", sql_str(password))).await?;
+    } else {
+        psql(&format!("ALTER ROLE \"{user}\" PASSWORD '{}';", password.replace('\'', "''"))).await?;
+    }
+    Ok(())
+}
+
+pub async fn drop_user(state: &State, engine: &str, user: &str, host: &str) -> Res<()> {
+    check_user(state, engine, user)?;
+    if engine == "mysql" {
+        if !valid_db_host(host) {
+            return Err(AppError::bad("invalid host"));
+        }
+        mysql(state, &format!("DROP USER '{user}'@'{host}';")).await?;
+    } else {
+        psql(&format!("DROP ROLE \"{user}\";")).await?;
+    }
+    Ok(())
+}
+
+pub async fn tables(state: &State, engine: &str, name: &str) -> Res<Vec<Value>> {
+    if !valid_db_name(name) {
+        return Err(AppError::bad("invalid database name"));
+    }
+    let (text, sep) = if engine == "mysql" {
+        let sql = format!("SELECT table_name, IFNULL(table_rows,0), IFNULL(data_length+index_length,0) FROM information_schema.tables WHERE table_schema='{name}' ORDER BY 3 DESC;");
+        (mysql(state, &sql).await?, '\t')
+    } else {
+        let sql = "SELECT schemaname||'.'||relname, n_live_tup, pg_total_relation_size(relid) FROM pg_stat_user_tables ORDER BY 3 DESC";
+        let out = crate::model::cmd::run_ok("runuser", &["-u", "postgres", "--", "psql", "-At", "-d", name, "-c", sql], T).await?;
+        (out.stdout, '|')
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.rsplitn(3, sep);
+            let size = f.next()?.parse::<u64>().ok()?;
+            let rows = f.next()?.parse::<i64>().ok()?;
+            Some(json!({ "name": f.next()?, "rows": rows, "size": size }))
+        })
+        .collect())
+}
+
+/// Load a dump into an existing database. A safety dump is taken first; the
+/// import runs as a background job.
+pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file: &str) -> Res<crate::model::jobs::Job> {
+    use crate::model::jobs::sq;
+    if !valid_db_name(name) {
+        return Err(AppError::bad("invalid database name"));
+    }
+    if !file.ends_with(".sql") {
+        return Err(AppError::bad("choose an .sql dump"));
+    }
+    let path = tokio::fs::canonicalize(crate::model::backup::resolve(state, file)?)
+        .await
+        .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "backup not found"))?;
+    let (safety, import) = match engine {
+        "mysql" => {
+            let cfg = state.cfg.mysql.as_ref();
+            let user = cfg.map(|c| c.user.as_str()).unwrap_or("root");
+            let pw = cfg.map(|c| c.password.as_str()).unwrap_or("");
+            (backup(state, name).await?, format!("export MYSQL_PWD={}\nmysql -u {} {}", sq(pw), sq(user), sq(name)))
+        }
+        "postgres" => (
+            backup_pg(state, name).await?,
+            format!("runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 --single-transaction -d {}", sq(name)),
+        ),
+        _ => return Err(AppError::bad("unknown database engine")),
+    };
+    let script = format!(
+        "echo {}\n{import} < {} && echo 'Restore finished'",
+        sq(&format!("Safety copy of the current data: {}", safety["file"].as_str().unwrap_or(""))),
+        sq(&path.to_string_lossy()),
+    );
+    crate::model::jobs::start(state, "restore", &format!("Restore {name} from {file}"), admin, &script).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_quoting() {
+        assert_eq!(sql_str("a'b"), "'a''b'");
+        assert_eq!(sql_str("a\\"), "'a\\\\'");
+        assert_eq!(dump_stem("a$b"), "a_b");
+        assert!(valid_db_host("%") && valid_db_host("10.0.0.0/255.0.0.0") && !valid_db_host("a'b"));
+    }
 }

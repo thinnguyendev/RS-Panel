@@ -4,3 +4,4 @@ target/
 rspanel.toml
 # Local marketing site source (not part of the public repository)
 landing/
+ui/node_modules/

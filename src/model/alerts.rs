@@ -219,6 +219,19 @@ async fn evaluate(state: &State, cfg: &AlertSettings) -> Vec<Finding> {
         }
     }
 
+    // --- scheduled backups ---
+    for p in crate::model::schedule::load(state) {
+        if p.enabled && p.last_status == "failed" {
+            let what = if p.target.is_empty() { p.kind.clone() } else { p.target.clone() };
+            out.push(Finding {
+                key: format!("backup:{}", p.id),
+                severity: "critical",
+                title: format!("Backup of {what} failed"),
+                detail: p.last_message.clone(),
+            });
+        }
+    }
+
     // --- firewall off (security regression) ---
     if let Ok(fw) = crate::model::firewall::status(state).await {
         if fw["available"] == true && fw["active"] != true {

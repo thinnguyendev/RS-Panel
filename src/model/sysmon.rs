@@ -44,6 +44,8 @@ pub struct ProcInfo {
     pub cpu: f64,
     pub mem: u64,
     pub command: String,
+    pub user: String,
+    pub started: u64,
 }
 
 pub struct Sampler {
@@ -163,12 +165,19 @@ impl Sampler {
         self.sys.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::All,
             true,
-            sysinfo::ProcessRefreshKind::new().with_cpu().with_memory(),
+            sysinfo::ProcessRefreshKind::new()
+                .with_cpu()
+                .with_memory()
+                .with_user(sysinfo::UpdateKind::OnlyIfNotSet)
+                .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet),
         );
+        let names = user_names();
         let mut procs: Vec<ProcInfo> = self
             .sys
             .processes()
             .values()
+            // sysinfo also reports threads on Linux.
+            .filter(|p| p.thread_kind().is_none())
             .map(|p| ProcInfo {
                 pid: p.pid().as_u32(),
                 name: p.name().to_string_lossy().to_string(),
@@ -180,10 +189,19 @@ impl Sampler {
                     .map(|c| c.to_string_lossy().to_string())
                     .collect::<Vec<_>>()
                     .join(" "),
+                user: p
+                    .user_id()
+                    .map(|u| names.get(&**u).cloned().unwrap_or_else(|| u.to_string()))
+                    .unwrap_or_default(),
+                started: p.start_time(),
             })
             .collect();
         procs.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
-        procs.truncate(100);
+        // Keep the busiest by CPU, then the largest by memory among the rest.
+        let mut rest = procs.split_off(procs.len().min(100));
+        rest.sort_by(|a, b| b.mem.cmp(&a.mem));
+        rest.truncate(50);
+        procs.extend(rest);
         procs
     }
 
@@ -212,6 +230,18 @@ impl Sampler {
             })
             .collect()
     }
+}
+
+fn user_names() -> std::collections::HashMap<u32, String> {
+    std::fs::read_to_string("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?;
+            Some((f.nth(1)?.parse().ok()?, name.to_string()))
+        })
+        .collect()
 }
 
 fn nets_totals(networks: &Networks) -> (u64, u64) {

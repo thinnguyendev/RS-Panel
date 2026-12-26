@@ -27,7 +27,12 @@ impl CmdOut {
         let out = self.stdout.trim();
         let text = if !err.is_empty() { err } else { out };
         let text = if text.len() > 4000 {
-            format!("…{}", &text[text.len() - 4000..])
+            // Slicing inside a multi-byte character would panic.
+            let mut start = text.len() - 4000;
+            while !text.is_char_boundary(start) {
+                start += 1;
+            }
+            format!("…{}", &text[start..])
         } else {
             text.to_string()
         };

@@ -1,6 +1,6 @@
 [package]
 name = "rspanel"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "RS Panel — lightweight Rust server control panel (Nginx/Caddy sites, SSL, Docker, databases, cron, firewall, FTP)"
 license = "MIT"
