@@ -12,39 +12,44 @@ config file, one systemd unit, and a secret entrance that only you know.
 
 | Area | What RS Panel gives you |
 |---|---|
-| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. |
+| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. Traffic per site from its access log (requests, visitors, bandwidth, errors, top pages, addresses and referrers over 24 h, 7 or 30 days), and file backup and restore. |
 | **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
 | **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
-| **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. |
-| **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. |
+| **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. Table sizes, restore from a dump (the current data is dumped first), dump upload, and database users: list, change password, delete. |
+| **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. Edit, pause and resume jobs, or run one now and watch its output. |
 | **Firewall** | UFW status, add/delete rules (port or range, protocol, action, source IP/CIDR, comment), enable/disable — with a guard that always allows SSH before enabling. Deleting a rule removes its IPv6 twin too. |
 | **FTP** | Pure-FTPd account list, create (chowned to the web user, chrooted to its home), password change and delete. |
-| **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. |
+| **Docker & apps** | Docker Engine API over the unix socket: containers, start/stop/restart/remove, logs, stats; Compose project management. Images, volumes and networks with who uses them: pull, delete and remove unused. |
 | **Mail** | Local MTA (sendmail/postfix) status, start/stop/reload, queue view and flush, local aliases and hostnames (edited through a privileged helper because `/etc` is read-only for the panel service), mail log tail and a test-send form. |
 | **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. |
 | **Cloudflare** | Standalone page: save an API token (verified before saving, stored 0600 outside SQLite/backups, only a 4-char hint is shown), pick a zone, create/edit/delete DNS records (A/AAAA/CNAME/TXT/MX/NS/CAA/SRV/PTR, proxied toggle, priority, TTL, comments) and point managed sites at this server's public IP. |
 | **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and optional webhook/email notification with a test button. Open alerts surface on the dashboard. |
-| **Accounts & backups** | Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
-| **Files & terminal** | Sandboxed file manager with an editable path bar, breadcrumbs, upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
-| **Monitoring** | CPU, load, RAM/swap, disks, network and top processes with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
+| **Accounts & backups** | Schedule daily, weekly or monthly backups of website files, databases and the panel, keep a set number of copies, and send them off-site with rclone; a failed run raises an alert. Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
+| **Files & terminal** | Sandboxed file manager with breadcrumbs, drag-and-drop upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
+| **Monitoring** | CPU, load, RAM/swap, disks, network and processes (with owner, command line, stop and force stop) with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
+| **System** | Ubuntu/Debian package updates (all, security only or one), automatic security updates, hostname, time zone, swap file, restart and shut down (typed confirmation), a disk usage browser and clean-up of caches, old logs and unused packages. |
+| **Logs** | One viewer for the journal, every service and the files under `/var/log`, with search, level filter and follow. |
+| **Background jobs** | Updates, restores, clean-ups and image pulls run as separate systemd units with a live log, so they survive a closed browser or a panel restart. |
 | **Software (plugins)** | Installed stack components (Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, OpenSSH, Fail2Ban, UFW, RSPanel): versions, service state, start/stop/restart/reload, boot enable/disable, config test (`nginx -t`, `php-fpm -t`, `sshd -t`, `fail2ban-client -t`) and a syntax-highlighted config editor that validates and rolls back on failure. |
-| **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. |
+| **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. Authorized SSH keys per account (add, remove), and manual Fail2Ban ban and unban. |
 | **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
 The backend is a single static binary (~6.7 MB release, no Python/Node runtime).
-The frontend ships as static assets with **no build step**.
+The frontend is a React app that is built ahead of time: `web/` holds the
+compiled files, so a server never needs Node.
 
 ### Screenshots
 
 Light and dark themes, switchable from the top bar or *Settings → Appearance*.
 
-The panel displays every date in one time zone (**Settings → Time zone**, default `Asia/Ho_Chi_Minh`). The choice is stored in the panel database and applied to backups, audit activity, alerts, certificates, file times and charts, so operators in different countries see the same clock; host logs keep the host's own time zone. A running live clock in the card shows what the current setting looks like.
+The panel displays every date in one time zone (**Settings → Time zone**, default `Asia/Ho_Chi_Minh`). The choice is stored in the panel database and applied to backups, audit activity, alerts, certificates, file times and charts, so operators in different countries see the same clock; host logs keep the host's own time zone.
 Screenshots use placeholder `example.com` sites and a demo hostname:
 
 ![Dashboard — light](docs/screenshot-dashboard.png)
 ![Dashboard — dark](docs/screenshot-dashboard-dark.png)
 ![Sites and SSL](docs/screenshot-sites.png)
 ![Sign in](docs/screenshot-login.png)
+![Phone](docs/screenshot-mobile.png)
 
 ## The secret entrance
 
@@ -223,7 +228,8 @@ See [`config.example.toml`](./config.example.toml). Key fields:
 - `files_root` / `apps_dir` — file manager sandbox root and Compose directory.
 - `[hosting]` — Nginx, acme.sh, Pure-FTPd and web-root paths.
 - `[mysql]` — MariaDB admin credentials (never returned by the API).
-- `trust_proxy` — set when behind a reverse proxy that sets `X-Forwarded-For`
+- `trust_proxy` — set when behind exactly one reverse proxy that appends to (or
+  overwrites) `X-Forwarded-For`; the last entry is used as the client IP
   (also marks cookies `Secure`).
 - `public_ip` — optional; flags domains whose DNS does not resolve to it.
 - `terminal_user` — drops the terminal shell to this user when running as root.
@@ -251,6 +257,10 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - DNS: `GET /api/dns/lookup?name=&type=&server=`, `GET /api/dns/propagate`, `GET|POST /api/dns/hosts`, `GET /api/dns/sites`
 - Alerts: `GET|PUT /api/alerts`, `GET /api/alerts/history`, `POST /api/alerts/{run,test}`, `POST /api/alerts/{key}/resolve`
 - Accounts & backups: `GET|POST /api/users`, `PUT|DELETE /api/users/{name}`, `POST /api/users/{name}/password`, `GET|POST /api/backups`, `GET|DELETE /api/backups/{name}` (plus `POST /api/backups/{name}/restore`), `GET /api/entrance`, `POST /api/entrance/rotate`, `POST /api/files/archive`, `POST /api/files/extract`
+- System: `GET|PUT /api/host`, `PUT /api/host/swap`, `POST /api/host/power`, `GET|POST /api/host/updates`, `POST /api/host/updates/refresh`, `PUT /api/host/updates/auto`, `GET /api/host/disk-usage`, `GET|POST /api/host/cleanup`, `GET /api/processes`, `POST /api/processes/{pid}/signal`
+- Jobs & logs: `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/logs/sources`, `GET /api/logs`
+- Scheduled backups & restore: `GET|PUT /api/backup-plans`, `DELETE /api/backup-plans/{id}`, `POST /api/backup-plans/{id}/run`, `POST /api/backup-upload`, `POST /api/sites/{name}/{backup,restore}`, `POST /api/db/{engine}/{name}/restore`
+- More: `GET /api/sites/{name}/traffic`, `GET /api/db/{engine}/{name}/tables`, `PUT|DELETE /api/db-users/{engine}`, `PUT /api/cron`, `POST /api/cron/{toggle,run}`, `GET /api/docker/resources`, `DELETE /api/docker/resources/{kind}/{name}`, `POST /api/docker/{pull,prune/{kind}}`, `GET|POST|DELETE /api/security/ssh-keys`, `POST /api/security/fail2ban/{jail}`
 - Software: `GET /api/plugins`, `GET /api/plugins/{id}`, `POST /api/plugins/{id}/test`, `POST /api/plugins/{id}/action/{action}`, `GET|PUT /api/plugins/{id}/config`, `POST /api/plugins/{id}/config/test`
 - Security: `GET /api/security/{overview,ports,connections,ssh,fail2ban,ssh-attempts,firewall-events,access,accounts}`
 - Cloudflare: `GET|DELETE /api/cloudflare`, `POST /api/cloudflare/token`, `GET /api/cloudflare/zones`, `GET|POST /api/cloudflare/records`, `PUT|DELETE /api/cloudflare/records/{zone}/{record}`, `GET /api/cloudflare/sites`, `POST /api/cloudflare/site/ensure`
@@ -294,7 +304,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 ## Architecture (MVP)
 
 The codebase is split into three explicit layers, both in the Rust backend and in
-the static web UI. The rule is simple: **model** knows data and the host OS,
+the web UI. The rule is simple: **model** knows data and the host OS,
 **view** knows how to present and parse, **presenter** knows what should happen.
 
 ### Backend (`src/`)
@@ -319,6 +329,12 @@ src/
     sysmon.rs          system sampler + live broadcast
     docker.rs          Docker Engine API client + compose wrapper
     files.rs           sandboxed filesystem API
+    host.rs            updates, hostname, swap, power, disk usage, clean-up
+    jobs.rs            long tasks as transient systemd units with a log
+    schedule.rs        backup plans, retention, off-site copies
+    logs.rs            journal and /var/log reader
+    traffic.rs         per-site access log statistics
+    sshkeys.rs         authorized_keys per account
     terminal.rs        PTY WebSocket + metrics WebSocket
   presenter/         use-cases shared by every interface
     auth.rs            bootstrap, login (rate limit + TOTP), logout
@@ -329,6 +345,7 @@ src/
     http.rs            cookies, `AuthUser` extractor, client IP, Origin guard
     api.rs             HTTP handlers (auth, docker, apps, files, system)
     hosting_api.rs     HTTP handlers (sites, SSL, services, databases, ...)
+    system_api.rs      HTTP handlers (jobs, host, logs, backup plans, traffic, ...)
     cli.rs             `rspanel <command>` shell interface
 ```
 
@@ -337,54 +354,52 @@ presenter and render the result (JSON or terminal output). Business rules — fo
 example password policy, entrance validation, Nginx rollback — live once in the
 presenter/model layer, so the web UI and the CLI can never drift apart.
 
-### Frontend (`web/assets/`)
+### Frontend (`ui/` → `web/`)
+
+React 19 and TypeScript, bundled by Vite. `ui/` is the source, `web/` the
+committed build that the panel serves.
 
 ```
-web/assets/
-  vendor/            xterm + fit addon, CodeMirror 5 + modes/addons (unmodified)
-  css/               app.css, favicon.svg
-  model/             API client, app state, formatters — no DOM writes
-    api.js             base path, fetch/WebSocket URLs, GET/POST/PUT/DEL
-    store.js           global state, cleanup registry, live handles
-    format.js          byte/time/percent formatters, HTML escaping
-  view/              pure rendering and DOM helpers — no API calls
-    dom.js             $, $$, debounce, initials
-    ui.js              badges, empty/loading/error blocks, toasts, modals
-    chart.js           canvas chart rendering + tooltip
-    theme.js           light/dark/auto theme handling
-    icons.js           SVG icon set
-    auth.js, shell.js  auth-screen and app-shell markup
-    pages/*.js         one HTML template module per page
-  presenter/         page controllers: fetch via model, render via view
-    boot.js            startup, routing, health polling, shell lifecycle
-    routes.js          route registry and navigation groups
-    pages/*.js         one controller per page (events + local state)
+ui/src/
+  api.ts, format.ts, router.ts, prefs.ts   data, formatting, hash routes, appearance
+  app.tsx, nav.ts                          frame, navigation, command palette
+  ui/                                      the component kit (see below)
+  styles/                                  tokens.css, palettes.css, base.css, components.css, shell.css
+  pages/*.tsx                              one file per page, loaded on demand
 ```
 
-Classic scripts share one global scope (no bundler, no build step); `web/index.html`
-loads them in dependency order. Run tests with `cargo test`.
+```bash
+cd ui
+npm ci
+npm run dev      # Vite dev server; proxies the API to a panel on 127.0.0.1:18080
+npm run build    # type-check and write ../web (commit the result)
+npm run icons    # after adding an icon name to scripts/icons.mjs
+```
+
+Run the backend tests with `cargo test`.
 
 ## Design system
 
-The web UI is a quiet ops console: a neutral graphite surface, one accent blue,
-and colour reserved for state. A few rules keep it from turning into badge soup:
+The UI follows Material Design 3, tuned for a dense operations tool. Pages never
+style themselves: they compose the kit in `ui/src/ui`, so a change there reaches
+every screen.
 
-- **One accent, colour for state.** Tokens in `web/assets/css/app.css`; light and
-  dark share the same names, so tints follow the theme.
-- **One state mark per row.** A healthy row shows plain text (no badge); only an
-  exception earns colour. Status text lives in `view/pages/*.js`, never in CSS.
-- **One question per screen.** The dashboard opens with an attention strip
-  (all clear, or what needs attention and the way there), then a four-tile KPI
-  strip divided by hairlines, then trends, then detail.
-- **Numbers before pixels.** Every KPI is rendered from the same API payload the
-  charts use; the checks live in the Playwright pass, not in the template.
-- **Motion is short and opt-out.** Transitions are 120–160 ms with one easing
-  curve; `prefers-reduced-motion` disables them.
-- **Type floor 12 px**, 13.5 px base, tabular figures for anything that changes,
-  visible focus rings and 44 px touch targets on phones.
+- **Data first.** One 48 px bar carries the title and search, there is no second
+  page header, rows are 36 px and text is 13 px. *Settings → Appearance* offers a
+  comfortable density, and touch screens always get larger targets.
+- **One density scale.** `--bar-h`, `--row-h`, `--control-h`, `--field-h`, `--pad`
+  and `--gap` in `styles/base.css` size every component.
+- **Tokens only.** Colour, shape, elevation and motion come from
+  `styles/tokens.css` and `styles/palettes.css` (nine palettes, light and dark).
+- **Adaptive layout.** Drawer from 1200 px, icon rail from 600 px, bottom bar on
+  phones. Tables turn into stacked rows below 840 px, dialogs into bottom sheets
+  below 600 px.
+- **Colour means state**, and always comes with a word or an icon.
+- **Motion explains change.** View Transitions between pages, short springs for
+  dialogs, menus and navigation; exits are faster than entrances and
+  `prefers-reduced-motion` turns it off.
 
-Screenshots in `docs/` are generated from a demo dataset (host `rs-demo`,
-`example.com` sites) with Playwright.
+Screenshots in `docs/` use a demo host name and `example.com` sites.
 
 ## License
 

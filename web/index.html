@@ -1,115 +1,17 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>RSPanel</title>
-<link rel="icon" type="image/svg+xml" href="assets/css/favicon.svg">
-<link rel="stylesheet" href="assets/vendor/xterm.css">
-<link rel="stylesheet" href="assets/vendor/codemirror/codemirror.min.css">
-<link rel="stylesheet" href="assets/vendor/codemirror/addon/dialog/dialog.min.css">
-<link rel="stylesheet" href="assets/vendor/codemirror/addon/fold/foldgutter.min.css">
-<link rel="stylesheet" href="assets/css/app.css">
-<script src="assets/model/theme-init.js"></script>
-</head>
-<body>
-<div id="app"></div>
-<!-- vendor -->
-<script src="assets/vendor/xterm.js"></script>
-<script src="assets/vendor/addon-fit.js"></script>
-<!-- model -->
-<script src="assets/model/format.js"></script>
-<script src="assets/model/api.js"></script>
-<script src="assets/model/store.js"></script>
-<!-- vendor: editor -->
-<script src="assets/vendor/codemirror/codemirror.min.js"></script>
-<script src="assets/vendor/codemirror/addon/mode/simple.min.js"></script>
-<script src="assets/vendor/codemirror/mode/xml/xml.min.js"></script>
-<script src="assets/vendor/codemirror/mode/javascript/javascript.min.js"></script>
-<script src="assets/vendor/codemirror/mode/css/css.min.js"></script>
-<script src="assets/vendor/codemirror/mode/htmlmixed/htmlmixed.min.js"></script>
-<script src="assets/vendor/codemirror/mode/php/php.min.js"></script>
-<script src="assets/vendor/codemirror/mode/markdown/markdown.min.js"></script>
-<script src="assets/vendor/codemirror/mode/python/python.min.js"></script>
-<script src="assets/vendor/codemirror/mode/shell/shell.min.js"></script>
-<script src="assets/vendor/codemirror/mode/sql/sql.min.js"></script>
-<script src="assets/vendor/codemirror/mode/yaml/yaml.min.js"></script>
-<script src="assets/vendor/codemirror/mode/rust/rust.min.js"></script>
-<script src="assets/vendor/codemirror/mode/properties/properties.min.js"></script>
-<script src="assets/vendor/codemirror/mode/dockerfile/dockerfile.min.js"></script>
-<script src="assets/vendor/codemirror/mode/clike/clike.min.js"></script>
-<script src="assets/vendor/codemirror/mode/nginx/nginx.min.js"></script>
-<script src="assets/vendor/codemirror/mode/go/go.min.js"></script>
-<script src="assets/vendor/codemirror/addon/edit/closebrackets.min.js"></script>
-<script src="assets/vendor/codemirror/addon/edit/matchbrackets.min.js"></script>
-<script src="assets/vendor/codemirror/addon/selection/active-line.min.js"></script>
-<script src="assets/vendor/codemirror/addon/search/searchcursor.min.js"></script>
-<script src="assets/vendor/codemirror/addon/search/search.min.js"></script>
-<script src="assets/vendor/codemirror/addon/dialog/dialog.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/foldcode.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/foldgutter.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/brace-fold.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/xml-fold.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/indent-fold.min.js"></script>
-<script src="assets/vendor/codemirror/addon/fold/comment-fold.min.js"></script>
-<!-- view -->
-
-<script src="assets/view/icons.js"></script>
-<script src="assets/view/dom.js"></script>
-<script src="assets/view/ui.js"></script>
-<script src="assets/view/chart.js"></script>
-<script src="assets/view/theme.js"></script>
-<script src="assets/view/auth.js"></script>
-<script src="assets/view/shell.js"></script>
-<script src="assets/view/pages/dashboard.js"></script>
-<script src="assets/view/pages/domains.js"></script>
-<script src="assets/view/pages/docker.js"></script>
-<script src="assets/view/pages/apps.js"></script>
-<script src="assets/view/pages/files.js"></script>
-<script src="assets/view/pages/terminal.js"></script>
-<script src="assets/view/pages/audit.js"></script>
-<script src="assets/view/pages/settings.js"></script>
-<script src="assets/view/pages/sites.js"></script>
-<script src="assets/view/pages/site.js"></script>
-<script src="assets/view/pages/ssl.js"></script>
-<script src="assets/view/pages/services.js"></script>
-<script src="assets/view/pages/databases.js"></script>
-<script src="assets/view/pages/cron.js"></script>
-<script src="assets/view/pages/firewall.js"></script>
-<script src="assets/view/pages/plugins.js"></script>
-<script src="assets/view/pages/security.js"></script>
-<script src="assets/view/pages/accounts.js"></script>
-<script src="assets/view/pages/mail.js"></script>
-<script src="assets/view/pages/dns.js"></script>
-<script src="assets/view/pages/cloudflare.js"></script>
-<script src="assets/view/pages/alerts.js"></script>
-<script src="assets/view/pages/ftp.js"></script>
-<!-- presenter -->
-<script src="assets/presenter/routes.js"></script>
-<script src="assets/presenter/pages/dashboard.js"></script>
-<script src="assets/presenter/pages/domains.js"></script>
-<script src="assets/presenter/pages/docker.js"></script>
-<script src="assets/presenter/pages/apps.js"></script>
-<script src="assets/presenter/pages/files.js"></script>
-<script src="assets/presenter/pages/terminal.js"></script>
-<script src="assets/presenter/pages/audit.js"></script>
-<script src="assets/presenter/pages/settings.js"></script>
-<script src="assets/presenter/pages/sites.js"></script>
-<script src="assets/presenter/pages/site.js"></script>
-<script src="assets/presenter/pages/ssl.js"></script>
-<script src="assets/presenter/pages/services.js"></script>
-<script src="assets/presenter/pages/databases.js"></script>
-<script src="assets/presenter/pages/cron.js"></script>
-<script src="assets/presenter/pages/firewall.js"></script>
-<script src="assets/presenter/pages/plugins.js"></script>
-<script src="assets/presenter/pages/security.js"></script>
-<script src="assets/presenter/pages/accounts.js"></script>
-<script src="assets/presenter/pages/mail.js"></script>
-<script src="assets/presenter/pages/dns.js"></script>
-<script src="assets/presenter/pages/cloudflare.js"></script>
-<script src="assets/presenter/pages/alerts.js"></script>
-<script src="assets/presenter/pages/ftp.js"></script>
-<script src="assets/presenter/boot.js"></script>
-</body>
+<html lang="en" data-theme="light" data-palette="ocean" data-contrast="standard" data-m3-motion="standard" data-density="compact">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#f9fafa" />
+    <title>RS Panel</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <script src="./boot.js"></script>
+    <script type="module" crossorigin src="./assets/index-B-OY3tpc.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CTGqo2CU.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
 </html>

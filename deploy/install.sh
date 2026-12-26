@@ -11,6 +11,8 @@ BIN="${1:-$HERE/target/release/rspanel}"
 echo "==> installing binary"
 install -Dm755 "$BIN" /usr/local/bin/rspanel
 mkdir -p /opt/rspanel/web /var/lib/rspanel /etc/rspanel /srv/apps
+# Asset names carry a content hash, so files of earlier versions would pile up.
+rm -rf /opt/rspanel/web/assets
 cp -r "$HERE/web/." /opt/rspanel/web/
 chmod -R a+rX /opt/rspanel/web
 

@@ -48,10 +48,12 @@ fn modified_secs(path: &Path) -> u64 {
 }
 
 fn classify(name: &str) -> String {
-    if name.starts_with("panel-") {
-        "panel".into()
-    } else if name.starts_with("db-") {
+    if name.ends_with(".sql") {
         "database".into()
+    } else if name.starts_with("panel-") {
+        "panel".into()
+    } else if name.starts_with("site-") {
+        "site".into()
     } else {
         "other".into()
     }
@@ -297,4 +299,24 @@ pub async fn restore(state: &State, name: &str) -> Res<Value> {
         "safety_copy": safety.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         "restart_required": true,
     }))
+}
+
+/// Unpack a site archive over the site's document root as a background job.
+/// Files that are not in the archive are kept.
+pub async fn restore_site(state: &State, user: &str, name: &str, site: &str) -> Res<crate::model::jobs::Job> {
+    use crate::model::jobs::sq;
+    if !name.starts_with("site-") {
+        return Err(AppError::bad("only website backups can be restored to a site"));
+    }
+    let path = tokio::fs::canonicalize(resolve(state, name)?)
+        .await
+        .map_err(|_| AppError::new(axum::http::StatusCode::NOT_FOUND, "backup not found"))?;
+    let site = crate::model::hosting::get_site(state, site)?;
+    let script = format!(
+        "mkdir -p {root} && tar -xpzf {file} -C {root} && echo {done}",
+        root = sq(&site.root),
+        file = sq(&path.to_string_lossy()),
+        done = sq(&format!("Restored into {}", site.root)),
+    );
+    crate::model::jobs::start(state, "restore", &format!("Restore files of {}", site.name), user, &script).await
 }

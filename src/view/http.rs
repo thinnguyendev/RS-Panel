@@ -84,15 +84,21 @@ pub fn session_cookie(value: &str, max_age: i64, secure: bool, path: &str) -> He
 
 /// Compute the effective client IP, honoring X-Forwarded-For only when
 /// `trust_proxy` is enabled.
+///
+/// Proxies append the address they saw to the end of the list, so only the
+/// last entry comes from our own proxy. Everything before it is supplied by the
+/// client and must never be used for rate limiting or the audit log.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> String {
     if trust_proxy {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next() {
-                let ip = first.trim();
-                if ip.parse::<IpAddr>().is_ok() {
-                    return ip.to_string();
-                }
-            }
+        let last = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok());
+        if let Some(ip) = last {
+            return ip.to_string();
         }
     }
     peer.map(|p| p.to_string()).unwrap_or_else(|| "unknown".into())
@@ -132,5 +138,32 @@ fn unauthorized(msg: &str) -> Response {
 impl From<AppError> for Response {
     fn from(e: AppError) -> Response {
         e.into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn xff(values: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for v in values {
+            h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn client_ip_ignores_spoofed_forwarded_entries() {
+        let peer = Some("127.0.0.1".parse().unwrap());
+        // The client sent "1.2.3.4"; Nginx appended the real address.
+        assert_eq!(client_ip(&xff(&["1.2.3.4, 203.0.113.9"]), peer, true), "203.0.113.9");
+        assert_eq!(client_ip(&xff(&["1.2.3.4", "203.0.113.9"]), peer, true), "203.0.113.9");
+        assert_eq!(client_ip(&xff(&["203.0.113.9"]), peer, true), "203.0.113.9");
+        assert_eq!(client_ip(&xff(&["2001:db8::1"]), peer, true), "2001:db8::1");
+        // Unusable last entry: fall back to the peer, not to an earlier entry.
+        assert_eq!(client_ip(&xff(&["1.2.3.4, junk"]), peer, true), "127.0.0.1");
+        assert_eq!(client_ip(&xff(&["1.2.3.4"]), peer, false), "127.0.0.1");
+        assert_eq!(client_ip(&HeaderMap::new(), None, true), "unknown");
     }
 }

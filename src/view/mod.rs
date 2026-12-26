@@ -11,3 +11,4 @@ pub mod cli;
 pub mod hosting_api;
 pub mod plugins_api;
 pub mod http;
+pub mod system_api;

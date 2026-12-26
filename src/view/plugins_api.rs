@@ -369,9 +369,11 @@ pub async fn backups_download(
     Path(name): Path<String>,
 ) -> Res<Response> {
     let path = crate::model::backup::resolve(&state, &name)?;
-    let data = tokio::fs::read(&path)
+    let file = tokio::fs::File::open(&path)
         .await
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "backup not found"))?;
+    let len = file.metadata().await?.len();
+    let data = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
     let mime = if name.ends_with(".sql") {
         "application/sql"
     } else {
@@ -379,6 +381,7 @@ pub async fn backups_download(
     };
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     let safe: String = name
         .chars()
         .filter(|c| !c.is_control() && *c != '"' && *c != '\\')

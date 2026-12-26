@@ -115,12 +115,13 @@ pub async fn connections(limit: usize) -> Res<Value> {
     let mut by_remote: HashMap<String, u64> = HashMap::new();
     let mut total = 0u64;
     for line in out.stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 5 {
+        // With a state filter ss drops the State column: recv-q send-q local peer.
+            let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 {
             continue;
         }
-        let local = parts[3];
-        let peer = parts[4];
+        let local = parts[2];
+        let peer = parts[3];
         let (_, lp) = split_host_port(local);
         let (ra, _) = split_host_port(peer);
         total += 1;
@@ -245,9 +246,9 @@ pub async fn fail2ban() -> Res<Value> {
             if s.success {
                 let mut parsed = parse_f2b_status(name, &s.stdout);
                 // Also fetch the banned IPs for visibility.
-                if let Ok(b) = cmd::run("fail2ban-client", &["status", name, "banned"], T).await {
+                if let Ok(b) = cmd::run("fail2ban-client", &["get", name, "banip"], T).await {
                     if b.success {
-                        let ips: Vec<String> = b.stdout.split_whitespace().skip(2).map(str::to_string).collect();
+                        let ips: Vec<String> = b.stdout.split_whitespace().map(str::to_string).collect();
                         parsed["banned_ips"] = json!(ips);
                     }
                 }
@@ -256,6 +257,17 @@ pub async fn fail2ban() -> Res<Value> {
         }
     }
     Ok(json!({ "available": true, "jails": jails }))
+}
+
+/// Ban or unban one address in one jail.
+pub async fn fail2ban_set(jail: &str, ip: &str, ban: bool) -> Res<()> {
+    let ip: std::net::IpAddr = ip.trim().parse().map_err(|_| crate::model::err::AppError::bad("invalid IP address"))?;
+    if jail.is_empty() || jail.starts_with('-') || !jail.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return Err(crate::model::err::AppError::bad("invalid jail"));
+    }
+    let verb = if ban { "banip" } else { "unbanip" };
+    cmd::run_ok("fail2ban-client", &["set", jail, verb, &ip.to_string()], T).await?;
+    Ok(())
 }
 
 // ---------------- logs ----------------

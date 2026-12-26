@@ -55,6 +55,11 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move { model::alerts::run(s).await });
     }
 
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::schedule::run(s).await });
+    }
+
     let app = router(state.clone());
 
     if let Some(tls) = &state.cfg.tls {
@@ -177,7 +182,7 @@ fn router(state: crate::model::config::State) -> Router {
         )
         .route("/databases/postgres/{name}/backup", post(view::hosting_api::backup_pg_db))
         .route("/cron", get(view::hosting_api::list_cron).post(view::hosting_api::create_cron))
-        .route("/cron", axum::routing::delete(view::hosting_api::delete_cron))
+        .route("/cron", axum::routing::delete(view::hosting_api::delete_cron).put(view::system_api::cron_update))
         .route("/firewall", get(view::hosting_api::firewall_status))
         .route("/firewall/rules", post(view::hosting_api::firewall_add_rule))
         .route(
@@ -291,6 +296,49 @@ fn router(state: crate::model::config::State) -> Router {
         .route("/files/copy", post(view::api::files_copy))
         .route("/files/download", get(view::api::files_download))
         .route("/files/upload", post(view::api::files_upload))
+        // jobs, host administration, logs
+        .route("/jobs", get(view::system_api::jobs_list))
+        .route("/jobs/{id}", get(view::system_api::job_get))
+        .route("/jobs/{id}/cancel", post(view::system_api::job_cancel))
+        .route("/processes/{pid}/signal", post(view::system_api::process_signal))
+        .route("/host", get(view::system_api::host_info).put(view::system_api::host_put))
+        .route("/host/swap", axum::routing::put(view::system_api::swap_put))
+        .route("/host/power", post(view::system_api::power))
+        .route("/host/updates", get(view::system_api::updates).post(view::system_api::updates_install))
+        .route("/host/updates/refresh", post(view::system_api::updates_refresh))
+        .route("/host/updates/auto", axum::routing::put(view::system_api::updates_auto))
+        .route("/host/disk-usage", get(view::system_api::disk_usage))
+        .route("/host/cleanup", get(view::system_api::cleanup_get).post(view::system_api::cleanup_run))
+        .route("/logs", get(view::system_api::logs_read))
+        .route("/logs/sources", get(view::system_api::log_sources))
+        // backup plans and restores
+        .route("/backup-plans", get(view::system_api::plans_list).put(view::system_api::plan_save))
+        .route("/backup-plans/{id}", axum::routing::delete(view::system_api::plan_delete))
+        .route("/backup-plans/{id}/run", post(view::system_api::plan_run))
+        .route(
+            "/backup-upload",
+            post(view::system_api::backup_upload).layer(DefaultBodyLimit::max(4 * 1024 * 1024 * 1024)),
+        )
+        .route("/sites/{name}/backup", post(view::system_api::site_backup))
+        .route("/sites/{name}/restore", post(view::system_api::site_restore))
+        .route("/sites/{name}/traffic", get(view::system_api::site_traffic))
+        .route("/db/{engine}/{name}/tables", get(view::system_api::db_tables))
+        .route("/db/{engine}/{name}/restore", post(view::system_api::db_restore))
+        .route(
+            "/db-users/{engine}",
+            axum::routing::put(view::system_api::db_user_password).delete(view::system_api::db_user_delete),
+        )
+        .route("/cron/toggle", post(view::system_api::cron_toggle))
+        .route("/cron/run", post(view::system_api::cron_run))
+        .route("/docker/resources", get(view::system_api::docker_resources))
+        .route("/docker/resources/{kind}/{name}", axum::routing::delete(view::system_api::docker_resource_delete))
+        .route("/docker/prune/{kind}", post(view::system_api::docker_prune))
+        .route("/docker/pull", post(view::system_api::docker_pull))
+        .route(
+            "/security/ssh-keys",
+            get(view::system_api::ssh_keys).post(view::system_api::ssh_key_add).delete(view::system_api::ssh_key_delete),
+        )
+        .route("/security/fail2ban/{jail}", post(view::system_api::fail2ban_set))
         // audit
         .route("/audit", get(view::api::audit_list))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
@@ -305,7 +353,9 @@ fn router(state: crate::model::config::State) -> Router {
 
     let web_dir = state.cfg.web_dir.clone();
     let index = format!("{web_dir}/index.html");
-    let static_service = ServeDir::new(&web_dir).fallback(ServeFile::new(&index));
+    let static_service = ServeDir::new(&web_dir)
+        .precompressed_gzip()
+        .fallback(ServeFile::new(&index));
 
     let web_dir_index = state.cfg.web_dir.clone();
     let app = Router::new()
@@ -363,6 +413,7 @@ async fn security_headers(
     next: Next,
 ) -> Response {
     let is_api = req.uri().path().starts_with("/api/");
+    let is_hashed_asset = req.uri().path().starts_with("/assets/");
     // Reject cross-site state-changing API requests when an Origin is present.
     let method = req.method().clone();
     if is_api
@@ -372,6 +423,7 @@ async fn security_headers(
         return (axum::http::StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
     }
     let mut res = next.run(req).await;
+    let ok = res.status().is_success() || res.status() == axum::http::StatusCode::NOT_MODIFIED;
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -394,9 +446,15 @@ async fn security_headers(
         header::STRICT_TRANSPORT_SECURITY,
         HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
-    if is_api {
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    // Build output under /assets is content-hashed; everything else must be
+    // revalidated so a new release is picked up immediately.
+    let html = h.get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    let cache = match () {
+        _ if is_api => "no-store",
+        _ if is_hashed_asset && ok && !html => "public, max-age=31536000, immutable",
+        _ => "no-cache",
+    };
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     res
 }
 

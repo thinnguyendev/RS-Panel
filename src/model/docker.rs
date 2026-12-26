@@ -70,7 +70,12 @@ fn truncate(s: &str, n: usize) -> &str {
     if s.len() <= n {
         s
     } else {
-        &s[..n]
+        // Slicing inside a multi-byte character would panic.
+        let mut end = n;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        &s[..end]
     }
 }
 
@@ -364,4 +369,127 @@ pub async fn compose(state: &State, name: &str, args: &[&str]) -> Res<String> {
         )));
     }
     Ok(stdout)
+}
+
+// ---------------- images, volumes, networks ----------------
+
+fn valid_ref(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= 255
+        && r.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'))
+}
+
+/// Images, volumes and networks with the containers that use them.
+pub async fn resources(state: &State) -> Res<Value> {
+    let (containers, images, volumes, networks) = tokio::try_join!(
+        get_json(state, "/containers/json?all=1"),
+        get_json(state, "/images/json"),
+        get_json(state, "/volumes"),
+        get_json(state, "/networks"),
+    )?;
+    let arr = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let name = |c: &Value| c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_string();
+    let users = |f: &dyn Fn(&Value) -> bool| arr(&containers).iter().filter(|c| f(c)).map(name).collect::<Vec<_>>();
+
+    let images: Vec<Value> = arr(&images)
+        .iter()
+        .map(|i| {
+            let id = i["Id"].as_str().unwrap_or("");
+            let tags: Vec<Value> = arr(&i["RepoTags"]).into_iter().filter(|t| t != "<none>:<none>").collect();
+            serde_json::json!({
+                "id": id.trim_start_matches("sha256:").chars().take(12).collect::<String>(),
+                "tags": tags, "size": i["Size"], "created": i["Created"],
+                "used_by": users(&|c| c["ImageID"] == i["Id"]),
+            })
+        })
+        .collect();
+    let volumes: Vec<Value> = arr(&volumes["Volumes"])
+        .iter()
+        .map(|v| {
+            serde_json::json!({
+                "name": v["Name"], "driver": v["Driver"], "mountpoint": v["Mountpoint"], "created": v["CreatedAt"],
+                "used_by": users(&|c| arr(&c["Mounts"]).iter().any(|m| m["Type"] == "volume" && m["Name"] == v["Name"])),
+            })
+        })
+        .collect();
+    let networks: Vec<Value> = arr(&networks)
+        .iter()
+        .map(|n| {
+            let nm = n["Name"].as_str().unwrap_or("");
+            serde_json::json!({
+                "name": nm, "driver": n["Driver"], "subnet": n["IPAM"]["Config"][0]["Subnet"],
+                "builtin": matches!(nm, "bridge" | "host" | "none"),
+                "used_by": users(&|c| c["NetworkSettings"]["Networks"].get(nm).is_some()),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "images": images, "volumes": volumes, "networks": networks }))
+}
+
+/// Docker refuses to remove anything that is still in use.
+pub async fn remove_resource(state: &State, kind: &str, name: &str) -> Res<()> {
+    if !valid_ref(name) || name.contains('/') {
+        return Err(AppError::bad("invalid name"));
+    }
+    let path = match kind {
+        "images" | "volumes" | "networks" => format!("/{kind}/{name}"),
+        _ => return Err(AppError::bad("unknown resource type")),
+    };
+    post_raw(state, reqwest::Method::DELETE, &path).await?;
+    Ok(())
+}
+
+pub async fn prune(state: &State, kind: &str) -> Res<u64> {
+    let path = match kind {
+        // {"dangling":["false"]}: every unused image, not only untagged ones.
+        "images" => "/images/prune?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D",
+        "volumes" => "/volumes/prune",
+        "networks" => "/networks/prune",
+        "containers" => "/containers/prune",
+        _ => return Err(AppError::bad("unknown resource type")),
+    };
+    let v = post_raw(state, reqwest::Method::POST, path).await?;
+    Ok(v.and_then(|v| v["SpaceReclaimed"].as_u64()).unwrap_or(0))
+}
+
+pub async fn pull(state: &State, user: &str, image: &str) -> Res<crate::model::jobs::Job> {
+    let image = image.trim();
+    if !valid_ref(image) {
+        return Err(AppError::bad("invalid image reference"));
+    }
+    let script = format!("docker pull {}", crate::model::jobs::sq(image));
+    crate::model::jobs::start(state, "docker", &format!("Pull {image}"), user, &script).await
+}
+
+/// Bytes held by images that no container uses (shared layers counted once
+/// per image, so this is an upper bound).
+pub async fn reclaimable(state: &State) -> u64 {
+    let Ok(r) = resources(state).await else { return 0 };
+    r["images"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|i| i["used_by"].as_array().is_some_and(|u| u.is_empty()))
+                .filter_map(|i| i["size"].as_u64())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_respects_char_boundaries() {
+        assert_eq!(truncate("abc", 5), "abc");
+        assert_eq!(truncate("aệb", 2), "a");
+    }
+
+    #[test]
+    fn image_references() {
+        assert!(valid_ref("ghcr.io/org/app:1.2") && valid_ref("nginx@sha256:abcd"));
+        assert!(!valid_ref("-v") && !valid_ref("a b") && !valid_ref(""));
+    }
 }
