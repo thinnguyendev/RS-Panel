@@ -7,6 +7,8 @@ config file, one systemd unit, and a secret entrance that only you know.
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](#license)
 
+<a href="https://www.producthunt.com/products/rs-panel?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-rs-panel"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1383554&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1383554&amp;theme=light" alt="RS Panel on Product Hunt" width="250" height="54"></picture></a>
+
 
 ## What it does
 
@@ -37,7 +39,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. Authorized SSH keys per account (add, remove), and manual Fail2Ban ban and unban. |
 | **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
-The backend is a single static binary (~6.7 MB release, no Python/Node runtime).
+The backend is a single static binary (~8 MB release, no Python/Node runtime).
 The frontend is a React app that is built ahead of time: `web/` holds the
 compiled files, so a server never needs Node.
 
@@ -50,6 +52,7 @@ Screenshots use placeholder `example.com` sites and a demo hostname:
 
 ![Dashboard — light](docs/screenshot-dashboard.png)
 ![Dashboard — dark](docs/screenshot-dashboard-dark.png)
+![Software](docs/screenshot-software.png)
 ![Sites and SSL](docs/screenshot-sites.png)
 ![Sign in](docs/screenshot-login.png)
 ![Phone](docs/screenshot-mobile.png)
