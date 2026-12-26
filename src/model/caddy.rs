@@ -136,7 +136,7 @@ pub fn valid_upstream(upstream: &str) -> bool {
     if upstream.is_empty() || upstream.len() > 200 {
         return false;
     }
-    if upstream.chars().any(|c| c.is_whitespace() || c == '{' || c == '}' || c == '#') {
+    if upstream.chars().any(|c| c.is_whitespace() || c.is_control() || "{}#;$\"'\\".contains(c)) {
         return false;
     }
     // allow scheme://host:port or host:port

@@ -129,7 +129,8 @@ pub async fn obtain(state: &State, domain: &String, aliases: &[String], root: &s
         "-w".into(),
         root.to_string(),
         "--keylength".into(),
-        "ec-256".into(),
+        // acme.sh 3.1.9 refuses ec-256.
+        "ec-384".into(),
         "--force".into(),
         "--server".into(),
         "letsencrypt".into(),

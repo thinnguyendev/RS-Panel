@@ -1,6 +1,6 @@
 [package]
 name = "rspanel"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "RS Panel — lightweight Rust server control panel (Nginx/Caddy sites, SSL, Docker, databases, cron, firewall, FTP)"
 license = "MIT"
@@ -19,7 +19,7 @@ toml_edit = "0.22"
 anyhow = "1"
 libc = "0.2"
 mime_guess = "2"
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 sysinfo = "=0.32.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json"] }
 argon2 = "0.5"

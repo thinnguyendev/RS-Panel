@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { enc, GET, POST, PUT, useApi } from '../api';
 import { go, useQueryState } from '../router';
 import { Banner, Button, Checkbox, confirm, Dialog, Empty, FormDialog, FormGrid, Load, LogView, openDialog, Panel, Search, Select, Status, Switch, Table, Tabs, Tag, TextField, toast, Two, useForm, type RowAction } from '../ui';
+import { DnsOption, showDns } from './sites';
 import { openEditor, openJob, randomPassword, startJob } from '../ui/shared';
 import { bootSwitch, serviceActions } from './services';
 
@@ -155,15 +156,16 @@ interface WpSite { site: string; root: string; version: string; update: string |
 interface Wp { sites: WpSite[]; versions: { version: string; php: string }[]; php: { id: string; label: string }[]; languages: [string, string][]; ready: { websites: boolean; database: boolean } }
 
 function NewWordPress({ d, reload, close }: { d: Wp; reload: Reload; close: () => void }) {
-  const f = useForm({ domain: '', www: false, php: d.php[0]?.id ?? '', version: d.versions[0]?.version ?? '', locale: '', title: '', admin: '', password: randomPassword(), email: '', ssl: true });
+  const f = useForm({ domain: '', www: false, php: d.php[0]?.id ?? '', version: d.versions[0]?.version ?? '', locale: '', title: '', admin: '', password: randomPassword(), email: '', ssl: true, dns: true, dns_proxied: false });
   return (
     <FormDialog size="large" title="New WordPress site" submit="Install WordPress" close={close} onSubmit={async () => {
       const r = await POST('wordpress', f.v);
       if (r.warning) toast(r.warning, 'error');
+      showDns(r.dns);
       openJob(r.job, () => void reload());
     }}>
       <FormGrid>
-        <TextField label="Domain" mono placeholder="example.com" required autoFocus hint="Point its DNS at this server first." {...f.bind('domain')} />
+        <TextField label="Domain" mono placeholder="example.com" required autoFocus hint="Its DNS has to point at this server." {...f.bind('domain')} />
         <TextField label="Site title" required maxLength={200} {...f.bind('title')} />
         <Select label="WordPress version" {...f.bind('version')} options={d.versions.map((v, n): [string, string] => [v.version, n ? v.version : `${v.version} (latest)`])} />
         <Select label="Language" {...f.bind('locale')} options={[['', 'English (United States)'], ...d.languages]} />
@@ -174,6 +176,7 @@ function NewWordPress({ d, reload, close }: { d: Wp; reload: Reload; close: () =
       </FormGrid>
       <Switch label="Get an HTTPS certificate" {...f.check('ssl')} />
       <Switch label="Also answer on www" {...f.check('www')} />
+      <DnsOption f={f} names={[f.v.domain.trim().toLowerCase()]} />
       <p className="muted small">Creates the website, a database with its own user, and the administrator account.</p>
     </FormDialog>
   );

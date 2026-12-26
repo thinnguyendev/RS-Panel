@@ -41,7 +41,7 @@ export function TimeChart<P extends { ts: number }>({ data, series, format, max,
     setHover(best);
   };
   // Short spans repeat the same minute; label it once.
-  const ticks = (data.length > 1 ? [0, Math.floor((data.length - 1) / 2), data.length - 1] : []).map((i, n) => ({ i, n, text: time(data[i]!.ts) })).filter((t, n, all) => n === 0 || t.text !== all[n - 1]!.text);
+  const ticks = (data.length > 1 ? [0, Math.floor((data.length - 1) / 2), data.length - 1] : []).map((i, n) => ({ i, n, text: time(data[i]!.ts) })).filter(({ i, n }) => n !== 1 || (x(i) - x(0) > 72 && x(data.length - 1) - x(i) > 72)).filter((t, n, all) => n === 0 || t.text !== all[n - 1]!.text);
   const line = (s: Series<P>) => data.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(s.value(p)).toFixed(1)}`).join('');
 
   return (
@@ -58,7 +58,7 @@ export function TimeChart<P extends { ts: number }>({ data, series, format, max,
           if (step && data.length) { e.preventDefault(); setHover(Math.max(0, Math.min(data.length - 1, (at ?? data.length - 1) + step))); }
         }}>
         <svg viewBox={`0 0 ${w} ${height}`} aria-hidden="true">
-          {[0, 0.5, 1].map((f) => <g key={f}><line className="grid" x1={L} x2={w} y1={y(top * f)} y2={y(top * f)} /><text x={L - 6} y={y(top * f) + 4} textAnchor="end">{format(top * f)}</text></g>)}
+          {[0, 0.5, 1].filter((f) => f !== 0.5 || format(top / 2) !== format(top)).map((f) => <g key={f}><line className="grid" x1={L} x2={w} y1={y(top * f)} y2={y(top * f)} /><text x={L - 6} y={y(top * f) + 4} textAnchor="end">{format(top * f)}</text></g>)}
           {ticks.map(({ i, n, text }) => <text key={n} x={x(i)} y={height - 3} textAnchor={n === 0 ? 'start' : n === 2 ? 'end' : 'middle'}>{text}</text>)}
           {data.length < 2 && !bars && <text x={w / 2} y={height / 2} textAnchor="middle">Collecting samples…</text>}
           {bars
@@ -81,6 +81,23 @@ export function TimeChart<P extends { ts: number }>({ data, series, format, max,
         </svg>
       </div>
     </div>
+  );
+}
+
+/** A number with its last 24 hours beside it, small enough for a table row. */
+export function Spark({ values, total, label, partial }: { values: number[]; total: string; label: string; partial?: boolean }) {
+  const w = 96, h = 24, top = Math.max(1, ...values);
+  const x = (i: number) => 1 + (i / Math.max(1, values.length - 1)) * (w - 2);
+  const y = (v: number) => h - 2 - (v / top) * (h - 5);
+  const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  return (
+    <span className="spark" title={label}>
+      <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} aria-hidden="true">
+        <path d={`${line}V${h - 1}H1Z`} fill="var(--chart-1)" opacity="0.12" />
+        <path d={line} fill="none" stroke="var(--chart-1)" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" />
+      </svg>
+      <span className="num">{total}{partial && '+'}</span><span className="sr">{label}</span>
+    </span>
   );
 }
 

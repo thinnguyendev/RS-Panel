@@ -67,6 +67,11 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
         tokio::spawn(async move { model::schedule::run(s).await });
     }
 
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::cve::run(s).await });
+    }
+
     model::pages::write_all(&state).ok();
     {
         let s = state.clone();
@@ -171,6 +176,7 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         // hosting: sites, SSL, services, databases, cron, firewall, FTP
         .route("/sites", get(view::hosting_api::list_sites).post(view::hosting_api::create_site))
         .route("/sites/sync", post(view::hosting_api::nginx_sync))
+        .route("/sites-traffic", get(view::hosting_api::sites_traffic))
         .route("/sites/logs/{name}", get(view::hosting_api::site_logs))
         .route(
             "/sites/{name}",
@@ -213,6 +219,12 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
             axum::routing::delete(view::hosting_api::firewall_delete_rule),
         )
         .route("/firewall/toggle", post(view::hosting_api::firewall_toggle))
+        .route("/firewall/block", post(view::hosting_api::firewall_block))
+        .route("/firewall/policy", axum::routing::put(view::hosting_api::firewall_policy))
+        .route("/shield", get(view::hosting_api::shield_get).put(view::hosting_api::shield_put))
+        .route("/shield/install/{name}", post(view::hosting_api::protect_install))
+        .route("/cve", get(view::system_api::cve_get).put(view::system_api::cve_put))
+        .route("/cve/scan", post(view::system_api::cve_scan))
         .route("/ftp", get(view::hosting_api::list_ftp).post(view::hosting_api::create_ftp))
         .route("/ftp/{login}/password", post(view::hosting_api::ftp_password))
         .route("/ftp/{login}", axum::routing::delete(view::hosting_api::delete_ftp))
@@ -333,6 +345,8 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/files/copy", post(view::api::files_copy))
         .route("/files/download", get(view::api::files_download))
         .route("/files/upload", post(view::api::files_upload))
+        .route("/files/fetch", get(view::api::files_fetches).post(view::api::files_fetch))
+        .route("/files/fetch/{id}", axum::routing::delete(view::api::files_fetch_stop))
         // jobs, host administration, logs
         .route("/jobs", get(view::system_api::jobs_list))
         .route("/jobs/{id}", get(view::system_api::job_get))
@@ -481,6 +495,7 @@ fn member_routes(state: &crate::model::config::State) -> Router {
         .route("/php-versions", get(view::software_api::php))
         .route("/release", post(a::my_release))
         .route("/sites", get(h::list_sites).post(a::my_site_create))
+        .route("/sites-traffic", get(h::sites_traffic))
         .route("/sites/logs/{name}", get(h::site_logs))
         .route("/sites/{name}", get(h::site_detail).put(a::my_site_update).delete(a::my_site_delete))
         .route("/sites/{name}/state", put(a::my_site_state))
@@ -501,6 +516,8 @@ fn member_routes(state: &crate::model::config::State) -> Router {
         .route("/files/chmod", post(api::files_chmod))
         .route("/files/copy", post(api::files_copy))
         .route("/files/upload", post(api::files_upload))
+        .route("/files/fetch", get(api::files_fetches).post(api::files_fetch))
+        .route("/files/fetch/{id}", delete(api::files_fetch_stop))
         .route("/files/archive", post(api::files_archive))
         .route("/files/extract", post(api::files_extract))
         .route("/ftp", get(h::list_ftp).post(h::create_ftp))
@@ -647,9 +664,11 @@ async fn security_headers(
         header::HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
     );
+    // Without includeSubDomains: the panel must not force HTTPS on websites
+    // that live below its own name.
     h.insert(
         header::STRICT_TRANSPORT_SECURITY,
-        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        HeaderValue::from_static("max-age=31536000"),
     );
     // Build output under /assets is content-hashed; everything else must be
     // revalidated so a new release is picked up immediately.

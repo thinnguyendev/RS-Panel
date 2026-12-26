@@ -81,7 +81,7 @@ fn nums(s: &str) -> Vec<u32> {
     s.split(['.', '-']).map_while(|p| p.parse().ok()).collect()
 }
 /// "1:11.4.5+maria~ubu2404" -> "11.4.5"
-fn upstream(v: &str) -> &str {
+pub fn upstream(v: &str) -> &str {
     let v = v.split_once(':').map_or(v, |x| x.1);
     let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
     v[..end].trim_end_matches('.')
@@ -257,6 +257,16 @@ fn vendor(host: &str) -> &str {
         "download.docker.com" => "docker.com",
         h => h,
     }
+}
+
+/// Where installed packages came from: "Ubuntu", "Debian" or a vendor.
+pub async fn origins(names: &[String]) -> HashMap<String, String> {
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let args: Vec<&str> = std::iter::once("policy").chain(names.iter().map(String::as_str)).collect();
+    let text = cmd::run("apt-cache", &args, T).await.map(|o| o.stdout).unwrap_or_default();
+    parse_policy(&text).into_iter().map(|(k, p)| (k, vendor(&p.origin).to_string())).collect()
 }
 
 async fn units(names: &[String]) -> HashMap<String, (bool, bool)> {

@@ -1,0 +1,50 @@
+# Builds the files that install.sh downloads. Runs when a release is published,
+# or by hand for a tag that already exists.
+name: Release files
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build, for example v0.7.0
+        required: true
+permissions:
+  contents: read
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo test --release --locked --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo build --release --locked --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: ./deploy/package.sh target/${{ matrix.arch }}-unknown-linux-musl/release/rspanel ${{ matrix.arch }} dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch }}
+          path: dist/*.tar.gz
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - run: gh release upload "$TAG" *.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

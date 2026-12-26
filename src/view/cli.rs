@@ -31,6 +31,8 @@ Account
   totp disable [USER]        Disable two-factor authentication (recovery)
 
 Sign-in protection
+  protect on|off             Fail2Ban for SSH, the panel and repeat offenders
+  default-page on|off        Answer domains without a website with a neutral page
   captcha show               Print the captcha in use
   captcha off                Turn the captcha off (recovery; works at once)
   restart                    Also clears addresses blocked after failed sign-ins
@@ -79,6 +81,8 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         "password" => password(rest).await,
         "user" => user(rest).await,
         "totp" => totp(rest).await,
+        "protect" => protect(rest).await,
+        "default-page" => default_page(rest).await,
         "captcha" => captcha(rest),
         "entrance" => entrance(rest).await,
         other => {
@@ -354,6 +358,42 @@ async fn user(rest: &[String]) -> anyhow::Result<()> {
         }
         other => anyhow::bail!("unknown user command: {other}\n{HELP}"),
     }
+}
+
+async fn default_page(rest: &[String]) -> anyhow::Result<()> {
+    let on = match rest.first().map(String::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => anyhow::bail!("usage: rspanel default-page on|off"),
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let state = crate::model::config::AppState::new(load_config()?.1).await?;
+    crate::model::pages::set_default(&state, on).await?;
+    println!("default page is {}", if on { "on" } else { "off" });
+    Ok(())
+}
+
+/// The jails every server should have; the rest is chosen in the panel.
+async fn protect(rest: &[String]) -> anyhow::Result<()> {
+    use crate::model::shield;
+    let on = match rest.first().map(String::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => anyhow::bail!("usage: rspanel protect on|off"),
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let state = crate::model::config::AppState::new(load_config()?.1).await?;
+    let old = shield::load(&state);
+    let mut s = shield::Shield { panel: on, repeat: on, ..old.clone() };
+    if !on {
+        (s.ssh, s.web, s.wordpress) = (false, false, false);
+    } else if shield::view(&state).await?["ssh_elsewhere"] == false {
+        s.ssh = true;
+    }
+    shield::save(&state, s).await?;
+    state.db.audit("cli", "attack_protection", if on { "on" } else { "off" })?;
+    println!("protection against password guessing is {}", if on { "on" } else { "off" });
+    Ok(())
 }
 
 /// The running panel picks the change up within a few seconds.

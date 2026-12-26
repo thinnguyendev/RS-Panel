@@ -138,6 +138,7 @@ function Frame({ onLogout }: { onLogout: () => void }) {
 
   const logout = async () => { await POST('auth/logout'); clearCache(); onLogout(); };
   const search = () => openPalette(groups.flatMap((g) => g.items));
+  const tabs = (isMember() ? groups.flatMap((g) => g.items).slice(0, 4).map((i) => [i.path, i.path === '/' ? 'Home' : i.label, i.icon]) : [['/', 'Home', 'home'], health.hosting ? ['/sites', 'Websites', 'web'] : ['/docker', 'Docker', 'deployed_code'], ['/files', 'Files', 'folder'], ['/terminal', 'Terminal', 'terminal']]) as [string, string, IconName][];
   const theme = resolvedTheme();
   const themeItem = { label: theme === 'dark' ? 'Light theme' : 'Dark theme', icon: (theme === 'dark' ? 'light_mode' : 'dark_mode') as IconName, onClick: () => setPref('theme', theme === 'dark' ? 'light' : 'dark') };
 
@@ -179,18 +180,32 @@ function Frame({ onLogout }: { onLogout: () => void }) {
       </main>
 
       <nav className="bottom" aria-label="Main">
-        {((isMember() ? groups.flatMap((g) => g.items).slice(0, 4).map((i) => [i.path, i.path === '/' ? 'Home' : i.label, i.icon]) : [['/', 'Home', 'home'], health.hosting ? ['/sites', 'Websites', 'web'] : ['/docker', 'Docker', 'deployed_code'], ['/files', 'Files', 'folder'], ['/terminal', 'Terminal', 'terminal']]) as [string, string, IconName][]).map(([p, l, i]) => (
+        {tabs.map(([p, l, i]) => (
           <a key={p} href={href(p)} aria-current={p === top ? 'page' : undefined}><span className="pill"><Icon name={i} filled={p === top} /></span>{l}</a>
         ))}
-        <button type="button" aria-haspopup="dialog" onClick={() => openDialog((close) => (
-          <Dialog title={health.hostname} meta={`Signed in as ${username}`} close={close} head={<><IconButton icon={themeItem.icon} label={themeItem.label} onClick={themeItem.onClick} /><IconButton icon="logout" label="Sign out" onClick={async () => { close(); await logout(); }} /></>}>
-            <div className="nav-grid" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) close(); }}>
-              {groups.map((g) => g.items.length > 0 && [g.label && <h3 key={g.label}>{g.label}</h3>, ...g.items.map((i) => <a key={i.path} href={href(i.path)} aria-current={i.path === top ? 'page' : undefined}><Icon name={i.icon} filled={i.path === top} />{i.label}</a>)])}
-            </div>
-          </Dialog>
-        ))}><span className="pill"><Icon name="menu" /></span>Menu</button>
+        <button type="button" aria-haspopup="dialog" className={tabs.some(([p]) => p === top) ? undefined : 'on'} onClick={() => openDialog((close) => <PhoneMenu close={close} logout={logout} />)}><span className="pill"><Icon name="menu" /></span>Menu</button>
       </nav>
     </div>
+  );
+}
+
+/** All pages on a phone. A component of its own, so it follows theme and route while it is open. */
+function PhoneMenu({ close, logout }: { close: () => void; logout: () => Promise<void> }) {
+  const { health, username } = useSession();
+  const groups = useNav();
+  const key = useRoute().parts[0] ?? '';
+  const top = key === 'site' ? '/sites' : `/${key}`;
+  usePrefs();
+  const dark = resolvedTheme() === 'dark';
+  return (
+    <Dialog title={health.hostname} meta={`Signed in as ${username}`} close={close} head={<>
+      <IconButton icon={dark ? 'light_mode' : 'dark_mode'} label={dark ? 'Light theme' : 'Dark theme'} onClick={() => setPref('theme', dark ? 'light' : 'dark')} />
+      <IconButton icon="logout" label="Sign out" onClick={async () => { close(); await logout(); }} />
+    </>}>
+      <div className="nav-grid" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) close(); }}>
+        {groups.map((g) => g.label && g.items.length > 0 && [<h3 key={g.label}>{g.label}</h3>, ...g.items.map((i) => <a key={i.path} href={href(i.path)} aria-current={i.path === top ? 'page' : undefined}><span className="pill"><Icon name={i.icon} filled={i.path === top} /></span><span className="tile">{i.label}</span></a>)])}
+      </div>
+    </Dialog>
   );
 }
 
@@ -232,7 +247,7 @@ function Palette({ nav, close }: { nav: NavItem[]; close: () => void }) {
   const pick = (h?: Hit) => { if (h) { close(); h.run(); } };
   useEffect(() => { document.querySelector('.palette [aria-selected=true]')?.scrollIntoView({ block: 'nearest' }); }, [at]);
   return (
-    <div className="sheet" role="search">
+    <div className="sheet find-sheet" role="search">
       <span hidden data-dismiss="soft" onClick={close} />
       <div className="palette-input">
         <Icon name="search" />
@@ -243,7 +258,7 @@ function Palette({ nav, close }: { nav: NavItem[]; close: () => void }) {
             if (e.key === 'ArrowUp') { e.preventDefault(); setAt(Math.max(at - 1, 0)); }
             if (e.key === 'Enter') { e.preventDefault(); pick(found[at]); }
           }} />
-        <kbd>Esc</kbd>
+        <kbd>Esc</kbd><IconButton icon="close" label="Close" onClick={close} />
       </div>
       <div className="palette" role="listbox" id="hits">
         {found.map((h, i) => <button key={`${h.label}${h.detail}${i}`} type="button" role="option" aria-selected={i === at} tabIndex={-1} onPointerMove={() => i !== at && setAt(i)} onClick={() => pick(h)}><Icon name={h.icon} /><span className="grow clip">{h.label}</span>{h.detail && <span className="muted small">{h.detail}</span>}</button>)}

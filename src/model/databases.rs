@@ -14,6 +14,8 @@ const T: Duration = Duration::from_secs(60);
 pub fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
+        // "--all-databases" would be an option for the dump and import tools.
+        && !name.starts_with('-')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '$' || c == '.')
@@ -22,6 +24,7 @@ pub fn valid_db_name(name: &str) -> bool {
 fn valid_user_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
+        && !name.starts_with('-')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
@@ -51,7 +54,9 @@ async fn mysql(state: &State, sql: &str) -> Res<String> {
     let user = cfg.map(|c| c.user.as_str()).unwrap_or("root");
     let password = cfg.map(|c| c.password.as_str()).unwrap_or("");
     let env = mysql_env(password);
-    let out = crate::model::cmd::run_env("mysql", &["-u", user, "-N", "-B", "-e", sql], &env, T).await?;
+    // Through standard input: arguments, and with them new passwords, are
+    // visible to every user of the server while the command runs.
+    let out = crate::model::cmd::run_env_input("mysql", &["-u", user, "-N", "-B"], &env, sql, T).await?;
     if out.success {
         Ok(out.stdout)
     } else {
@@ -187,9 +192,7 @@ pub async fn create(state: &State, req: CreateDbReq) -> Res<Value> {
         if !valid_user_name(&user) {
             return Err(AppError::bad("invalid database user name"));
         }
-        if req.password.len() < 8 {
-            return Err(AppError::bad("password must be at least 8 characters"));
-        }
+        check_password(&req.password)?;
         let pw = req.password.replace('\\', "\\\\").replace('\'', "''");
         let pattern = grant_pattern(&name)?;
         mysql(
@@ -245,7 +248,7 @@ pub async fn backup(state: &State, name: &str) -> Res<Value> {
 /// PostgreSQL operations use the postgres OS user so no stored password is
 /// needed, matching how the server was provisioned.
 async fn psql(sql: &str) -> Res<String> {
-    let out = crate::model::cmd::run("runuser", &["-u", "postgres", "--", "psql", "-Atc", sql], T).await?;
+    let out = crate::model::cmd::run_input("runuser", &["-u", "postgres", "--", "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], sql, T).await?;
     if out.success {
         Ok(out.stdout)
     } else {
@@ -266,9 +269,7 @@ pub async fn create_pg(state: &State, req: CreateDbReq) -> Res<Value> {
         if !valid_user_name(&user) {
             return Err(AppError::bad("invalid user name"));
         }
-        if req.password.len() < 8 {
-            return Err(AppError::bad("password must be at least 8 characters"));
-        }
+        check_password(&req.password)?;
         let _ = psql(&format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{pw}';")).await;
         psql(&format!("GRANT ALL PRIVILEGES ON DATABASE \"{name}\" TO \"{user}\";")).await?;
     }
@@ -549,6 +550,7 @@ mod tests {
         assert_eq!(sql_str("a'b"), "'a''b'");
         assert_eq!(sql_str("a\\"), "'a\\\\'");
         assert_eq!(dump_stem("a$b"), "a_b");
+        assert!(valid_db_name("shop-1") && !valid_db_name("--all-databases") && !valid_user_name("-x"));
         assert_eq!(grant_pattern("a_b").unwrap(), "`a\\_b`");
         assert!(valid_db_host("%") && valid_db_host("10.0.0.0/255.0.0.0") && !valid_db_host("a'b"));
     }

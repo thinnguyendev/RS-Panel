@@ -452,3 +452,17 @@ pub async fn drive_disconnect(State(st): State<SharedState>, u: AuthUser) -> J {
     st.db.audit(&u.username, "drive_disconnect", "")?;
     ok()
 }
+
+// ---------------- known vulnerabilities ----------------
+
+pub async fn cve_get(State(st): State<SharedState>, _u: AuthUser) -> Json<Value> {
+    Json(crate::model::cve::view(&st))
+}
+pub async fn cve_put(State(st): State<SharedState>, u: AuthUser, Json(r): Json<crate::model::cve::Settings>) -> Res<Json<Value>> {
+    crate::model::cve::save_settings(&st, &r)?;
+    st.db.audit(&u.username, "vulnerability_check", &format!("{}, {} ignored", if r.enabled { "on" } else { "off" }, r.ignored.len()))?;
+    Ok(Json(crate::model::cve::view(&st)))
+}
+pub async fn cve_scan(State(st): State<SharedState>, _u: AuthUser) -> Json<Value> {
+    Json(json!({ "started": crate::model::cve::scan(&st) }))
+}

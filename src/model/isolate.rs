@@ -374,7 +374,7 @@ pub fn helper(args: &[String]) -> ! {
                 Ok(None)
             }
             "in" => {
-                let mut f = tokio::fs::File::create(files::resolve(&req.fs, &req.path)?.1).await?;
+                let mut f = tokio::fs::File::from_std(files::open_new(&files::resolve(&req.fs, &req.path)?.1, false)?);
                 let mut buf = vec![0u8; 256 * 1024];
                 loop {
                     let n = input.read(&mut buf).await?;

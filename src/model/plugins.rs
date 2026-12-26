@@ -334,18 +334,8 @@ pub async fn list(state: &State) -> Res<Vec<Value>> {
         if let Some(unit) = c.unit {
             entry["service"] = unit_state(unit).await;
         } else if c.id == "ufw" {
-            if let Ok(fw) = crate::model::firewall::status(state).await {
-                entry["service"] = json!({
-                    "exists": fw["available"].as_bool().unwrap_or(false),
-                    "active": fw["active"].as_bool().unwrap_or(false),
-                    "state": if fw["active"].as_bool().unwrap_or(false) { "active (ufw)" } else { "inactive (ufw)" },
-                    "enabled": fw["active"].as_bool().unwrap_or(false),
-                    "since": Value::Null,
-                    "memory_bytes": Value::Null,
-                    "can_reload": fw["available"].as_bool().unwrap_or(false),
-                    "description": "Uncomplicated Firewall",
-                });
-            }
+            let (exists, active) = crate::model::firewall::active().await;
+            entry["service"] = json!({ "exists": exists, "active": active, "state": if active { "active (ufw)" } else { "inactive (ufw)" } });
         }
         out.push(entry);
     }

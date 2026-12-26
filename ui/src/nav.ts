@@ -11,7 +11,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { path: '/cloudflare', label: 'Cloudflare', icon: 'cloud', words: 'dns records zones' },
   ] },
   { label: 'Data', items: [
-    { path: '/files', perm: 'files.view', label: 'Files', icon: 'folder', words: 'upload editor browse' },
+    { path: '/files', perm: 'files.view', label: 'Files', icon: 'folder', words: 'upload editor browse download url' },
     { path: '/databases', perm: 'db.view', label: 'Databases', icon: 'database', words: 'mysql mariadb postgres sql' },
     { path: '/backups', perm: 'backups.view', label: 'Backups', icon: 'cloud_upload', words: 'schedule restore rclone google drive' },
     { path: '/ftp', perm: 'ftp.manage', label: 'FTP', icon: 'swap_horiz', words: 'ftp accounts', hosting: true },
@@ -28,8 +28,8 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { path: '/mail', label: 'Mail', icon: 'mail', words: 'postfix sendmail queue alias' },
   ] },
   { label: 'Protect', items: [
-    { path: '/firewall', label: 'Firewall', icon: 'shield', words: 'ufw ports rules' },
-    { path: '/security', label: 'Security', icon: 'policy', words: 'ssh keys fail2ban ports' },
+    { path: '/firewall', label: 'Firewall', icon: 'shield', words: 'ufw ports rules block fail2ban brute force ddos rate limit protection' },
+    { path: '/security', label: 'Security', icon: 'policy', words: 'ssh keys fail2ban ports cve vulnerabilities' },
     { path: '/alerts', label: 'Alerts', icon: 'notifications', words: 'thresholds webhook notifications' },
   ] },
   { label: 'Panel', items: [

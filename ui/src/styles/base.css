@@ -125,6 +125,9 @@ svg { display: block; }
 @keyframes page-in { from { opacity: 0; transform: translate(var(--from, 0px), var(--rise, 8px)); } }
 [data-nav='forward'] { --from: 24px; --rise: 0px; }
 [data-nav='back'] { --from: -24px; --rise: 0px; }
+/* On phones a page only fades: it often opens while the menu slides away. */
+@media (max-width: 599px) { .page { --from: 0px !important; --rise: 0px !important; animation-duration: 160ms; } }
+.repaint, .repaint *, .repaint *::before, .repaint *::after { transition: none !important; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {

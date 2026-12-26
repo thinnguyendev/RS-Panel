@@ -18,12 +18,15 @@ const dark = matchMedia('(prefers-color-scheme: dark)');
 export const resolvedTheme = () => (prefs.theme === 'system' ? (dark.matches ? 'dark' : 'light') : prefs.theme);
 
 function apply() {
-  const d = document.documentElement.dataset;
+  const root = document.documentElement, d = root.dataset;
+  // Colours change together: no element may fade behind the others.
+  root.classList.add('repaint');
   d.theme = resolvedTheme();
   d.palette = prefs.palette;
   d.density = prefs.density;
   const surface = getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-surface').trim();
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', surface);
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('repaint')));
 }
 export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
   prefs = { ...prefs, [key]: value };

@@ -5,9 +5,9 @@ import { go, useQueryState, useRoute } from '../router';
 import { Banner, Button, confirm, Empty, Facts, FormDialog, FormGrid, LinkButton, Load, LogView, openDialog, Panel, Segmented, Select, SettingRow, Stats, Switch, Tabs, TextArea, TextField, toast, useForm } from '../ui';
 import { Bars, TimeChart } from '../ui/chart';
 import { CodeEditor, openEditor, startJob } from '../ui/shared';
-import { CertTag, deleteSite, KIND, SiteFields, SiteState, siteUrl, splitList, target, type Site } from './sites';
+import { canBrowse, CertTag, deleteSite, openFolder, KIND, SiteFields, SiteState, siteUrl, splitList, target, type Site } from './sites';
 
-interface Detail { site: Site; status: NonNullable<Site['status']>; root_exists: boolean; vhost: { path: string; exists: boolean }; vhost_backups: string[]; log_path: string; public_ip?: string }
+interface Detail { site: Site; folder?: string | null; status: NonNullable<Site['status']>; root_exists: boolean; vhost: { path: string; exists: boolean }; vhost_backups: string[]; log_path: string; public_ip?: string }
 
 export default function SitePage() {
   const name = useRoute().parts[1] ?? '';
@@ -15,10 +15,10 @@ export default function SitePage() {
   const [tab, setTab] = useQueryState<'traffic' | 'settings' | 'ssl' | 'config' | 'logs' | 'backups'>('tab', 'traffic');
   return (
     <Load q={q}>{(d) => {
-      const s: Site = { ...d.site, status: d.status, root_exists: d.root_exists };
+      const s: Site = { ...d.site, status: d.status, folder: d.folder, root_exists: d.root_exists };
       return (
         <>
-          <Panel title={<span className="row"><SiteState s={s} /><CertTag site={s} /></span>} actions={<LinkButton href={siteUrl(s)} icon="open_in_new" external>Visit</LinkButton>}>
+          <Panel title={<span className="row"><SiteState s={s} /><CertTag site={s} /></span>} actions={<>{canBrowse(s) && <Button icon="folder_open" onClick={() => openFolder(s)}>Files</Button>}<LinkButton href={siteUrl(s)} icon="open_in_new" external>Visit</LinkButton></>}>
             <Facts items={[
               ['Type', KIND[s.kind]],
               [s.kind === 'proxy' ? 'Proxy target' : s.kind === 'redirect' ? 'Redirects to' : 'Document root', <span className="mono">{target(s)}</span>],

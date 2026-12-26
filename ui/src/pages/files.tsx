@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
-import { apiUrl, can, enc, isMember, GET, POST, useApi } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { apiUrl, can, DEL, enc, isMember, GET, POST, useApi } from '../api';
 import { baseName, dirName, fmtBytes, fmtShort, plural } from '../format';
 import { useQueryState } from '../router';
-import { Banner, Button, Checkbox, confirm, Empty, FormDialog, Icon, IconButton, Load, MenuButton, openDialog, Panel, Search, Table, Tag, TextField, toast, useForm, type RowAction } from '../ui';
+import { Banner, Button, Checkbox, confirm, Empty, FormDialog, Icon, IconButton, Load, MenuButton, Meter, openDialog, Panel, Search, Table, Tag, TextField, toast, useForm, type RowAction } from '../ui';
 import { openEditor } from '../ui/shared';
 
 interface Entry { name: string; path: string; is_dir: boolean; size: number; modified: number; mode: number; symlink: boolean }
@@ -34,6 +34,35 @@ function Permissions({ e, close, done }: { e: Entry; close: () => void; done: ()
   );
 }
 
+interface Fetching { id: number; path: string; host: string; total: number | null; done: number; state: 'running' | 'done' | 'failed'; error: string | null }
+function Download({ dir, root, close, started }: { dir: string; root: string; close: () => void; started: () => void }) {
+  const f = useForm({ url: '', name: '' });
+  return (
+    <FormDialog title="Download from a URL" submit="Download" close={close} onSubmit={async () => {
+      const r = await POST('files/fetch', { url: f.v.url.trim(), name: f.v.name.trim(), path: dir });
+      toast(`Downloading ${baseName(r.path)}`);
+      started();
+    }}>
+      <TextField label="Address" mono required autoFocus type="url" placeholder="https://example.com/archive.zip" {...f.bind('url')} />
+      <TextField label="Save as (optional)" mono hint={`Into ${[root, dir].filter(Boolean).join('/') || '/'}. The server downloads it, so you can close this page.`} {...f.bind('name')} />
+    </FormDialog>
+  );
+}
+/** Downloads that run on the server, with what became of the finished ones. */
+function Downloads({ list, reload }: { list: Fetching[]; reload: () => Promise<void> }) {
+  if (!list.length) return null;
+  return (
+    <ul className="blocked">{list.map((t) => (
+      <li key={t.id}>
+        <Icon name={t.state === 'failed' ? 'error' : t.state === 'done' ? 'check_circle' : 'download'} />
+        <span className="grow break"><span className="strong">{baseName(t.path)}</span> <span className="muted small">{t.state === 'failed' ? t.error : t.state === 'done' ? `${fmtBytes(t.done)} from ${t.host}` : `${fmtBytes(t.done)}${t.total ? ` of ${fmtBytes(t.total)}` : ''} from ${t.host}`}</span></span>
+        {t.state === 'running' && t.total !== null && t.total > 0 && <span style={{ inlineSize: 90 }}><Meter value={(t.done / t.total) * 100} warn={101} bad={102} label="Progress" /></span>}
+        <IconButton icon="close" label={t.state === 'running' ? 'Cancel download' : 'Dismiss'} onClick={async () => { await DEL(`files/fetch/${t.id}`); await new Promise((r) => setTimeout(r, t.state === 'running' ? 400 : 0)); await reload(); }} />
+      </li>
+    ))}</ul>
+  );
+}
+
 export default function Files() {
   const [cwd, setCwd] = useQueryState('path', '');
   const q = useApi<{ root: string; entries: Entry[] }>(`files/list?path=${enc(cwd)}`);
@@ -46,6 +75,17 @@ export default function Files() {
   const join = (n: string) => (cwd ? `${cwd}/${n}` : n);
   const done = async (msg: string) => { toast(msg); setPicked(new Set()); await q.reload(); };
   const root = q.data?.root ?? '';
+  // Poll only while something is being downloaded.
+  const [busy, setBusy] = useState(false);
+  const dl = useApi<{ downloads: Fetching[] }>(can('files.edit') ? 'files/fetch' : null, busy ? 1500 : 0);
+  const running = dl.data?.downloads.filter((t) => t.state === 'running').length ?? 0;
+  const before = useRef(0);
+  const reloadList = q.reload;
+  useEffect(() => {
+    setBusy(running > 0);
+    if (running < before.current) void reloadList();
+    before.current = running;
+  }, [running, reloadList]);
   const parts = cwd.split('/').filter(Boolean);
   const chosen = q.data?.entries.filter((e) => picked.has(e.path)) ?? [];
 
@@ -90,7 +130,7 @@ export default function Files() {
       <Panel>
         <header className="panel-head">
           {parts.length > 0 && <IconButton icon="arrow_upward" label="Parent folder" onClick={() => open(dirName(cwd))} />}
-          <nav className="crumbs" aria-label="Folder">
+          <nav className="crumbs" aria-label="Folder" key={cwd} ref={(e) => { if (e) e.scrollLeft = e.scrollWidth; }}>
             <button type="button" onClick={() => open('')}>{root || (isMember() ? 'Websites' : '/')}</button>
             {parts.map((p, i) => <span className="row" style={{ gap: 0 }} key={i}><Icon name="chevron_right" /><button type="button" onClick={() => open(parts.slice(0, i + 1).join('/'))}>{p}</button></span>)}
           </nav>
@@ -99,6 +139,7 @@ export default function Files() {
           {can('files.edit') && <><MenuButton label="New" icon="add" items={[
             { label: 'New file', icon: 'description', onClick: () => prompt({ title: 'New file', label: 'Name', value: '', hint: 'Use slashes to create it in a subfolder.', submit: 'Create', run: async (n) => { await POST('files/write', { path: join(n), content: '', create_only: true }); await q.reload(); await edit(join(n)); } }) },
             { label: 'New folder', icon: 'folder', onClick: () => prompt({ title: 'New folder', label: 'Name', value: '', submit: 'Create', run: async (n) => { await POST('files/mkdir', { path: join(n) }); await done('Folder created'); } }) },
+            { label: 'Download from a URL', icon: 'link', onClick: () => { openDialog((close) => <Download dir={cwd} root={root} close={close} started={() => { void dl.reload(); void q.reload(); }} />); } },
           ]} />
           <Button icon="upload" kind="filled" busy={progress !== null} onClick={() => input.current?.click()}>{progress === null ? 'Upload' : `${Math.round(progress * 100)}%`}</Button>
           <input ref={input} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void upload(f); }} /></>}
@@ -106,6 +147,7 @@ export default function Files() {
         {chosen.length > 0 && (
           <Banner tone="info" action={<><Button kind="text" icon="folder_zip" onClick={() => archive(chosen)}>Archive</Button><Button kind="text" danger icon="delete" onClick={() => remove(chosen)}>Delete</Button><IconButton icon="close" label="Clear selection" onClick={() => setPicked(new Set())} /></>}>{plural(chosen.length, 'item')} selected</Banner>
         )}
+        <Downloads list={dl.data?.downloads ?? []} reload={dl.reload} />
         <Load q={q} rows={10}>{(d) => (
           <Table rows={d.entries} id={(e) => e.path} limit={300} filter={[find, (e) => e.name]} empty={<Empty icon="folder_open" title="This folder is empty">Drop files here or use Upload.</Empty>}
             selected={{ has: (e) => picked.has(e.path), toggle: (e, on) => setPicked((s) => { const n = new Set(s); if (on) n.add(e.path); else n.delete(e.path); return n; }), all: (on) => setPicked(new Set(on ? d.entries.map((e) => e.path) : [])) }}
