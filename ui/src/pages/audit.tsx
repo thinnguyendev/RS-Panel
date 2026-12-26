@@ -1,4 +1,4 @@
-import { useApi } from '../api';
+import { isMember, useApi } from '../api';
 import { fmtTime } from '../format';
 import { useQueryState } from '../router';
 import { Empty, IconButton, Load, Panel, Search, Table, Tag, type Tone } from '../ui';
@@ -9,7 +9,7 @@ export default function Audit() {
   const q = useApi<{ entries: any[] }>('audit');
   const [find, setFind] = useQueryState('q', '');
   return (
-    <Panel title="Activity" meta="Everything done through the panel" actions={<><Search value={find} onChange={setFind} /><IconButton icon="refresh" label="Refresh" onClick={q.reload} /></>}>
+    <Panel title="Activity" meta={isMember() ? 'What you did in the panel' : 'Everything done through the panel'} actions={<><Search value={find} onChange={setFind} /><IconButton icon="refresh" label="Refresh" onClick={q.reload} /></>}>
       <Load q={q} rows={12}>{(d) => <Table rows={d.entries.map((e, i) => ({ ...e, i }))} id={(e) => e.i} filter={[find, (e) => `${LABELS[e.action] ?? e.action} ${e.user} ${e.detail}`]} empty={<Empty icon="history" title="No activity yet" />} columns={[
         { head: 'Action', cell: (e) => <Tag tone={tone(e.action)}>{LABELS[e.action] ?? e.action}</Tag> },
         { head: 'Detail', grow: true, cell: (e) => <span title={e.detail}>{e.detail}</span> },

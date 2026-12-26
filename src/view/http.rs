@@ -19,6 +19,12 @@ pub const COOKIE_NAME: &str = "rspanel_session";
 
 /// Identity of the signed-in user, extracted from the session cookie or a
 /// `Bearer` token.
+/// Present on requests that came in through a sub account's own port.
+#[derive(Clone, Copy)]
+pub struct Portal(pub i64);
+
+/// Ordinary routes take administrators only. The gate in front of `/api/my`
+/// puts a checked sub account into the request; nothing else lets one in.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthUser {
     pub id: i64,
@@ -32,6 +38,9 @@ impl FromRequestParts<std::sync::Arc<crate::model::config::AppState>> for AuthUs
         parts: &mut Parts,
         state: &std::sync::Arc<crate::model::config::AppState>,
     ) -> Result<Self, Self::Rejection> {
+        if let Some(u) = parts.extensions.get::<AuthUser>() {
+            return Ok(u.clone());
+        }
         let token = token_from_headers(&parts.headers);
         let Some(token) = token else {
             return Err(unauthorized("authentication required"));
@@ -39,10 +48,11 @@ impl FromRequestParts<std::sync::Arc<crate::model::config::AppState>> for AuthUs
         let Some(sess) = state.sessions.get(&token) else {
             return Err(unauthorized("session expired"));
         };
-        Ok(AuthUser {
-            id: sess.user_id,
-            username: sess.username,
-        })
+        match state.db.account(sess.user_id) {
+            Ok(Some(a)) if !a.sub => Ok(AuthUser { id: a.id, username: a.username }),
+            Ok(Some(_)) => Err((StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "your account does not allow this" }))).into_response()),
+            _ => Err(unauthorized("session expired")),
+        }
     }
 }
 
@@ -127,7 +137,18 @@ pub fn origin_ok(headers: &HeaderMap, allowed_origin: Option<&str>) -> bool {
     origin_authority == host
 }
 
-fn unauthorized(msg: &str) -> Response {
+/// The configured origin applies to the main address; the panel's own domain is
+/// allowed next to it.
+pub fn origin_allowed(state: &crate::model::config::State, headers: &HeaderMap) -> bool {
+    let fixed = state.cfg.allowed_origin.as_deref();
+    if origin_ok(headers, fixed) {
+        return true;
+    }
+    let domain = crate::model::gateway::panel_domain(state);
+    fixed.is_some() && !domain.is_empty() && headers.get(header::ORIGIN).is_some_and(|o| o.as_bytes() == format!("https://{domain}").as_bytes()) && origin_ok(headers, None)
+}
+
+pub fn unauthorized(msg: &str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         axum::Json(serde_json::json!({ "error": msg })),

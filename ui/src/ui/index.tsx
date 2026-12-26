@@ -342,20 +342,27 @@ export function RowActions({ items }: { items: (RowAction | false | null | undef
     </span>
   );
 }
+/** Position a popover from `beforetoggle`, so its first frame is already in place. */
+export function placePopover(p: HTMLElement, place: (width: number, height: number) => void, display = 'block') {
+  p.style.visibility = 'hidden';
+  p.style.display = display;
+  place(p.offsetWidth, p.offsetHeight);
+  p.style.removeProperty('display');
+  p.style.removeProperty('visibility');
+}
 export function MenuButton({ items, label, icon = 'more_vert', children }: { items: MenuItem[]; label: string; icon?: IconName; children?: ReactNode }) {
   const id = useId();
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const place = () => {
+  const place = () => placePopover(pop.current!, (w, h) => {
     const b = btn.current!.getBoundingClientRect();
     const p = pop.current!;
-    const h = p.offsetHeight, w = p.offsetWidth;
     const up = b.bottom + h + 12 > innerHeight && b.top > h;
     p.style.top = `${up ? b.top - h - 4 : Math.min(b.bottom + 4, innerHeight - h - 8)}px`;
     p.style.left = `${Math.max(8, Math.min(b.right - w, innerWidth - w - 8))}px`;
     p.style.transformOrigin = up ? 'bottom right' : 'top right';
-  };
+  });
   const pick = async (i: MenuItem) => {
     pop.current?.hidePopover();
     const r = i.onClick?.();
@@ -369,11 +376,8 @@ export function MenuButton({ items, label, icon = 'more_vert', children }: { ite
         {busy ? <Spinner /> : children ?? <Icon name={icon} />}
       </button>
       <div ref={pop} id={id} popover="auto" className="menu" role="menu"
-        onToggle={(e) => {
-          if (e.newState !== 'open') return;
-          place();
-          pop.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
-        }}
+        onBeforeToggle={(e) => { if (e.newState === 'open') place(); }}
+        onToggle={(e) => { if (e.newState === 'open') pop.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus({ preventScroll: true }); }}
         onKeyDown={(e) => {
           const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
           if (!step) return;

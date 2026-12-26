@@ -176,6 +176,7 @@ pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             !name.starts_with("0.")
                 && name != "zz-rspanel.conf"
+                && !name.starts_with("rspanel-gate-")
                 && !name.starts_with("phpmyadmin")
                 && !name.starts_with("phpfpm")
                 && !name.starts_with("waf2")
@@ -261,6 +262,34 @@ pub fn sync_existing(state: &State) -> Res<Vec<Site>> {
     Ok(sites)
 }
 
+/// Every site, whoever it belongs to. For checks that must not depend on who asks.
+pub fn all_sites(state: &State) -> Res<Vec<Site>> {
+    if state.cfg.hosting.is_none() {
+        return Ok(vec![]);
+    }
+    sync_existing(state)
+}
+
+/// Who else already answers on a domain.
+pub fn domain_in_use(state: &State, domain: &str, except: &str) -> Res<bool> {
+    Ok(all_sites(state)?.iter().any(|s| s.name != except && (s.name == domain || s.aliases.iter().any(|a| a == domain)))
+        || crate::model::gateway::uses_domain(state, domain)?)
+}
+
+fn free_domains(state: &State, domains: &[&String], except: &str) -> Res<()> {
+    for d in domains {
+        if domain_in_use(state, d, except)? {
+            return Err(AppError::bad(format!("{d} is already used on this server")));
+        }
+    }
+    Ok(())
+}
+
+/// Values that end up in an Nginx file must not be able to end a directive.
+fn plain(value: &str) -> bool {
+    !value.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '{' | '}' | '"' | '\'' | '\\' | '#'))
+}
+
 fn find_site(state: &State, name: &str) -> Res<Option<Site>> {
     let name = norm_domain(name);
     Ok(sync_existing(state)?.into_iter().find(|s| s.name == name))
@@ -291,6 +320,14 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
     if site.state == "suspended" || site.state == "maintenance" {
         return render_state_vhost(state, site);
     }
+    let owner = crate::model::access::owner(state, "site", &site.name).map(|o| o.0);
+    // Root answers certificate checks, so never from a folder an account controls.
+    let acme = if owner.is_some() { crate::model::pages::acme_root(state).to_string_lossy().to_string() } else { site.root.clone() };
+    let links = if owner.is_some() { "    disable_symlinks if_not_owner;\n" } else { "" };
+    let mut locations = render_locations(site, owner);
+    if site.kind != "redirect" {
+        locations.push_str(&crate::model::pages::nginx(state));
+    }
     let mut out = String::new();
     out.push_str("# Managed by RSPanel — edits made here are overwritten.\n\n");
 
@@ -307,16 +344,17 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("server {\n    listen 80;\n");
         out.push_str(&format!("    server_name {server_names};\n"));
         out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        root ");
-        out.push_str(&site.root);
+        out.push_str(&acme);
         out.push_str(";\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
         out.push_str("    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n");
     } else {
         out.push_str("server {\n    listen 80;\n    listen [::]:80;\n");
         out.push_str(&format!("    server_name {server_names};\n"));
-        out.push_str(&format!("    root {};\n", site.root));
-        out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
-        out.push_str("    index index.html index.htm index.php;\n\n");
-        out.push_str(&render_locations(site));
+        out.push_str(&format!("    root {};\n{links}", site.root));
+        out.push_str(&format!("    location ^~ /.well-known/acme-challenge/ {{\n        root {acme};\n"));
+        out.push_str("        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
+        out.push_str(if site.kind == "php" { "    index index.php index.html index.htm;\n\n" } else { "    index index.html index.htm index.php;\n\n" });
+        out.push_str(&locations);
         out.push_str(&render_logs(h, &site.name));
         out.push_str("}\n\n");
     }
@@ -328,8 +366,9 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("# SSL site\n");
         out.push_str("server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
         out.push_str(&format!("    server_name {server_names};\n"));
-        out.push_str(&format!("    root {};\n", site.root));
-        out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
+        out.push_str(&format!("    root {};\n{links}", site.root));
+        out.push_str(&format!("    location ^~ /.well-known/acme-challenge/ {{\n        root {acme};\n"));
+        out.push_str("        default_type text/plain;\n        allow all;\n        try_files $uri =404;\n    }\n");
         out.push_str(&format!("    ssl_certificate {};\n", cert_file.display()));
         out.push_str(&format!("    ssl_certificate_key {};\n", key_file.display()));
         out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
@@ -337,8 +376,8 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("    ssl_session_cache shared:SSL:10m;\n");
         out.push_str("    ssl_session_timeout 10m;\n");
         out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n");
-        out.push_str("    index index.html index.htm index.php;\n\n");
-        out.push_str(&render_locations(site));
+        out.push_str(if site.kind == "php" { "    index index.php index.html index.htm;\n\n" } else { "    index index.html index.htm index.php;\n\n" });
+        out.push_str(&locations);
         out.push_str(&render_logs(h, &site.name));
         out.push_str("}\n");
     }
@@ -354,7 +393,15 @@ fn php_socket(version: &str) -> String {
         .unwrap_or_else(|| format!("/tmp/php-cgi-{}.sock", if version.is_empty() { "84" } else { version }))
 }
 
-fn render_locations(site: &Site) -> String {
+/// A sub account's PHP runs in its own pool.
+fn site_socket(site: &Site, owner: Option<i64>) -> String {
+    match (owner, crate::model::isolate::php_code(site)) {
+        (Some(id), Some(code)) => crate::model::isolate::php_socket(&code, id),
+        _ => php_socket(&site.php_version),
+    }
+}
+
+fn render_locations(site: &Site, owner: Option<i64>) -> String {
     let mut out = String::new();
     // Block dotfiles and sensitive files in every mode.
     out.push_str("    location ~ /\\.(?!well-known) {\n        deny all;\n    }\n");
@@ -363,7 +410,7 @@ fn render_locations(site: &Site) -> String {
         "php" => {
             out.push_str("    # PHP-FPM\n");
             out.push_str("    location ~ [^/]\\.php(/|$) {\n        try_files $uri =404;\n");
-            out.push_str(&format!("        fastcgi_pass unix:{};\n", php_socket(&site.php_version)));
+            out.push_str(&format!("        fastcgi_pass unix:{};\n", site_socket(site, owner)));
             out.push_str("        fastcgi_index index.php;\n        include fastcgi_params;\n");
             out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        include pathinfo.conf;\n    }\n");
             out.push_str("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n");
@@ -398,38 +445,6 @@ fn render_logs(h: &HostingCfg, name: &str) -> String {
     format!("    access_log {dir}/{name}.log;\n    error_log {dir}/{name}.error.log;\n")
 }
 
-fn esc_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// The page served while a site is suspended or under maintenance. It is
-/// written to `<data_dir>/site-state/<name>.html` and served by Nginx with the
-/// original 503 status through `error_page`.
-pub fn state_page_html(site: &Site) -> String {
-    let (title, message) = if site.state == "maintenance" {
-        let msg = site.maintenance_message.trim();
-        (
-            "Under maintenance",
-            if msg.is_empty() {
-                "This site is temporarily unavailable while it is being updated. Please check back shortly."
-            } else {
-                msg
-            },
-        )
-    } else {
-        ("Site suspended", "This site has been suspended by its administrator.")
-    };
-    format!(
-        "<!doctype html>\n<html lang=en>\n<head>\n<meta charset=utf-8>\n<meta name=viewport content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<style>body{{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#f5f5f4;color:#1c1c1a;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px}}main{{max-width:32rem}}h1{{font-size:1.4rem;font-weight:600;margin:0 0 .6rem}}p{{color:#57534e;line-height:1.6;margin:0}}</style>\n</head>\n<body>\n<main>\n<h1>{}</h1>\n<p>{}</p>\n</main>\n</body>\n</html>\n",
-        esc_html(title),
-        esc_html(title),
-        esc_html(message)
-    )
-}
-
 fn state_dir(state: &State) -> PathBuf {
     state.cfg.data_path("site-state")
 }
@@ -442,7 +457,7 @@ pub fn render_state_vhost(state: &State, site: &Site) -> Res<String> {
     let dir = state_dir(state);
     std::fs::create_dir_all(&dir)?;
     let page = dir.join(format!("{}.html", site.name));
-    std::fs::write(&page, state_page_html(site))?;
+    std::fs::write(&page, crate::model::pages::html(state, &site.state, &site.name, &site.maintenance_message))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -472,6 +487,8 @@ pub fn render_state_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
         out.push_str("    ssl_session_cache shared:SSL:10m;\n");
     }
+    out.push_str(&format!("    location ^~ /.well-known/acme-challenge/ {{\n        root {};\n        default_type text/plain;\n    }}\n",
+        if crate::model::access::owner(state, "site", &site.name).is_some() || site.root.is_empty() { crate::model::pages::acme_root(state).to_string_lossy().to_string() } else { site.root.clone() }));
     // The state page is served from the panel's own state directory through
     // an internal location, so the site's document root is not needed here
     // (imported vhosts may not even have one).
@@ -525,6 +542,74 @@ pub fn rewrite_server_names(content: &str, name: &str, aliases: &[String]) -> Re
     Ok(out)
 }
 
+const KEEP: &str = "# rspanel-was: ";
+const ADDED: &str = " # rspanel-added";
+
+/// Point an imported vhost at an account's own PHP pool. Every changed line is
+/// kept as a comment so that the file can be put back exactly.
+pub fn own_imported(content: &str, socket: Option<&str>) -> String {
+    let mut out = String::new();
+    for line in disown_imported(content).lines() {
+        let t = line.trim_start();
+        let pad = &line[..line.len() - t.len()];
+        let word = t.strip_prefix("include ").map(|r| r.trim_end_matches(';').trim());
+        let php_include = word.is_some_and(|w| w.rsplit('/').next().is_some_and(|f| f.starts_with("enable-php") && f != "enable-php-00.conf"));
+        let pass = t.starts_with("fastcgi_pass ") && t.contains("unix:");
+        match socket {
+            Some(sock) if php_include => out += &format!(
+                "{pad}{KEEP}{t}\n{pad}location ~ [^/]\\.php(/|$) {{ try_files $uri =404; fastcgi_pass unix:{sock}; fastcgi_index index.php; include fastcgi.conf; include pathinfo.conf; }}{ADDED}\n"
+            ),
+            Some(sock) if pass => out += &format!("{pad}{KEEP}{t}\n{pad}fastcgi_pass unix:{sock};{ADDED}\n"),
+            _ => {
+                out += line;
+                out.push('\n');
+            }
+        }
+        if t.starts_with("server_name ") && t.ends_with(';') {
+            out += &format!("{pad}disable_symlinks if_not_owner;{ADDED}\n");
+        }
+    }
+    out
+}
+
+pub fn disown_imported(content: &str) -> String {
+    let mut out = String::new();
+    for line in content.lines().filter(|l| !l.ends_with(ADDED)) {
+        let t = line.trim_start();
+        match t.strip_prefix(KEEP) {
+            Some(was) => out += &format!("{}{was}\n", &line[..line.len() - t.len()]),
+            None => out += &format!("{line}\n"),
+        }
+    }
+    out
+}
+
+/// Rewrite a site's Nginx file after its owner changed. The caller reloads.
+pub async fn apply_owner(state: &State, site: &Site) -> Res<()> {
+    if site.managed {
+        write_vhost(state, site).await?;
+        let shared = crate::model::access::owner(state, "site", &site.name).is_some();
+        let root = if shared { crate::model::pages::acme_root(state).to_string_lossy().to_string() } else { site.root.clone() };
+        crate::model::ssl::set_webroot(state, &site.name, &root);
+        return Ok(());
+    }
+    let h = hosting(state)?;
+    let owner = crate::model::access::owner(state, "site", &site.name).map(|o| o.0);
+    let socket = (site.kind == "php").then(|| owner).flatten().and_then(|id| Some(crate::model::isolate::php_socket(&crate::model::isolate::php_code(site)?, id)));
+    let (vhost, orig) = (vhost_path(h, &site.name), orig_vhost_path(h, &site.name));
+    let active = site.state == "active";
+    // While a site is paused its own configuration waits in the ".orig" file.
+    let file = if active { &vhost } else { &orig };
+    let content = tokio::fs::read_to_string(file).await?;
+    let new = if owner.is_some() { own_imported(&content, socket.as_deref()) } else { disown_imported(&content) };
+    if active {
+        write_content_checked(state, file, &new).await
+    } else {
+        tokio::fs::write(file, new).await?;
+        write_vhost(state, site).await
+    }
+}
+
 fn validate_state_site(site: &Site) -> Res<()> {
     if !valid_domain(&site.name) {
         return Err(AppError::bad("invalid site name"));
@@ -551,6 +636,9 @@ pub fn validate_site_input(site: &Site) -> Res<()> {
     if site.root.is_empty() || !site.root.starts_with('/') {
         return Err(AppError::bad("root must be an absolute path"));
     }
+    if !plain(&site.root) {
+        return Err(AppError::bad("the document root contains characters that are not allowed"));
+    }
     if site.aliases.len() > 50 {
         return Err(AppError::bad("too many aliases"));
     }
@@ -575,6 +663,9 @@ pub fn validate_site_input(site: &Site) -> Res<()> {
         "redirect" => {
             if !(site.redirect_url.starts_with("http://") || site.redirect_url.starts_with("https://")) {
                 return Err(AppError::bad("redirect URL must start with http:// or https://"));
+            }
+            if !plain(&site.redirect_url) {
+                return Err(AppError::bad("the redirect URL contains characters that are not allowed"));
             }
         }
         "static" => {}
@@ -676,8 +767,19 @@ pub async fn nginx_reload(state: &State) -> Res<()> {
 }
 
 pub async fn list_sites(state: &State) -> Res<Vec<Site>> {
-    let sites = sync_existing(state)?;
+    let see = crate::model::access::scope(state, "site")?;
+    let mut sites = sync_existing(state)?;
+    sites.retain(|s| see(&s.name));
     Ok(sites)
+}
+
+/// An administrator's site must not serve the folder of a private account.
+fn keep_private(state: &State, root: &str) -> Res<()> {
+    let real = Path::new(root).canonicalize().unwrap_or_else(|_| root.into());
+    if crate::model::access::private_roots(state)?.iter().any(|p| real.starts_with(p) || p.starts_with(&real)) {
+        return Err(AppError::bad("this folder belongs to a private account"));
+    }
+    Ok(())
 }
 
 pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Res<Site> {
@@ -689,16 +791,18 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
         site.root.trim().trim_end_matches('/').to_string()
     };
     validate_site_input(&site)?;
+    keep_private(state, &site.root)?;
     if find_site(state, &site.name)?.is_some() {
         return Err(AppError::bad("a site with this domain already exists"));
     }
+    free_domains(state, &[vec![&site.name], site.aliases.iter().collect()].concat(), &site.name)?;
     if create_root {
         tokio::fs::create_dir_all(&site.root).await?;
         // Give web user ownership when possible so PHP/FTP can write.
         let _ = crate::model::cmd::run("chown", &["-R", &format!("{}:{}", h.web_user, h.web_user), &site.root], T).await;
         let index = Path::new(&site.root).join("index.html");
         if !index.exists() {
-            let _ = tokio::fs::write(&index, format!("<!doctype html>\n<title>{}</title>\n<h1>{}</h1>\n<p>It works. Deployed with RSPanel.</p>\n", site.name, site.name)).await;
+            let _ = tokio::fs::write(&index, crate::model::pages::html(state, "welcome", &site.name, "")).await;
         }
     }
     site.created_at = crate::model::db::now();
@@ -717,6 +821,7 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
 
 pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Site> {
     let name = norm_domain(name);
+    crate::model::access::require(state, "site", &name)?;
     let mut sites = read_meta(state)?;
     let Some(existing) = sites.iter_mut().find(|s| s.name == name) else {
         return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
@@ -738,6 +843,8 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
         updated.proxy_target = existing.proxy_target.clone();
     }
     validate_site_input(&updated)?;
+    keep_private(state, &updated.root)?;
+    free_domains(state, &updated.aliases.iter().filter(|a| !existing.aliases.contains(a)).collect::<Vec<_>>(), &name)?;
     updated.managed = existing.managed;
     updated.created_at = existing.created_at.clone();
     updated.state = existing.state.clone();
@@ -747,13 +854,18 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
     }
     // Reflect changes for the in-memory copy and write the vhost.
     write_vhost_checked(state, &updated).await?;
+    let php = existing.kind != updated.kind || existing.php_version != updated.php_version || existing.root != updated.root;
     *existing = updated.clone();
     write_meta(state, &sites)?;
+    if php && crate::model::access::owner(state, "site", &name).is_some() {
+        crate::model::isolate::sync_php(state).await?;
+    }
     Ok(updated)
 }
 
 pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<Value> {
     let name = norm_domain(name);
+    crate::model::access::require(state, "site", &name)?;
     let h = hosting(state)?;
     let mut sites = read_meta(state)?;
     let Some(pos) = sites.iter().position(|s| s.name == name) else {
@@ -786,6 +898,15 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<V
         }
     }
     write_meta(state, &sites)?;
+    if crate::model::access::owner(state, "site", &name).is_some() {
+        state.db.set_owner("site", &name, None)?;
+        if let Err(e) = crate::model::isolate::sync_php(state).await {
+            eprintln!("php pools: {e}");
+        }
+        if !delete_files {
+            crate::model::isolate::hand_over(state, &site, None).await?;
+        }
+    }
     let mut files_deleted = false;
     if delete_files {
         let root = Path::new(&site.root);
@@ -806,12 +927,13 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<V
 }
 
 pub fn get_site(state: &State, name: &str) -> Res<Site> {
+    crate::model::access::require(state, "site", &norm_domain(name))?;
     find_site(state, name)?.ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "site not found"))
 }
 
 /// Write arbitrary vhost content after checking it with `nginx -t`, rolling
 /// back on failure.
-async fn write_content_checked(state: &State, path: &Path, content: &str) -> Res<()> {
+pub async fn write_content_checked(state: &State, path: &Path, content: &str) -> Res<()> {
     let h = hosting(state)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -837,6 +959,7 @@ async fn write_content_checked(state: &State, path: &Path, content: &str) -> Res
 /// imported sites so reactivation restores it exactly.
 pub async fn set_state(state: &State, name: &str, new_state: &str, message: &str) -> Res<Site> {
     let name = norm_domain(name);
+    crate::model::access::require(state, "site", &name)?;
     if !valid_state(new_state) {
         return Err(AppError::bad("invalid site state"));
     }
@@ -909,6 +1032,8 @@ pub async fn set_aliases(state: &State, name: &str, aliases: Vec<String>) -> Res
     let Some(existing) = sites.iter().find(|s| s.name == name) else {
         return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
     };
+    crate::model::access::require(state, "site", &name)?;
+    free_domains(state, &clean.iter().filter(|a| !existing.aliases.contains(a)).collect::<Vec<_>>(), &name)?;
     let mut updated = existing.clone();
     updated.aliases = clean.clone();
     // Imported sites keep their original kind/proxy/redirect data untouched by
@@ -1052,26 +1177,23 @@ mod tests {
     }
 
     #[test]
-    fn state_page_escapes_message() {
-        let s = Site {
-            name: "x.example.com".into(),
-            root: "/tmp".into(),
-            kind: "static".into(),
-            proxy_target: String::new(),
-            php_version: String::new(),
-            redirect_url: String::new(),
-            ssl: false,
-            ssl_mode: "none".into(),
-            aliases: vec![],
-            extra: String::new(),
-            managed: true,
-            created_at: String::new(),
-            state: "maintenance".into(),
-            maintenance_message: "<script>alert(1)</script>".into(),
-        };
-        let html = state_page_html(&s);
-        assert!(html.contains("&lt;script&gt;"));
-        assert!(!html.contains("<script>alert(1)</script>"));
+    fn values_cannot_leave_their_directive() {
+        assert!(plain("/www/wwwroot/a.com") && plain("https://a.com$request_uri"));
+        for bad in ["/a;}", "/a b", "https://a.com;\nroot /", "/a\"", "/{"] {
+            assert!(!plain(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn imported_vhosts_change_hands_and_back() {
+        let src = "server {\n    listen 80;\n    server_name a.com;\n    include enable-php-84.conf;\n}\n";
+        let own = own_imported(src, Some("/run/x.sock"));
+        assert!(own.contains("fastcgi_pass unix:/run/x.sock;") && own.contains("disable_symlinks if_not_owner;"));
+        assert_eq!(own_imported(&own, Some("/run/x.sock")), own);
+        assert_eq!(disown_imported(&own), src);
+        let raw = "server {\n    server_name a.com;\n    location ~ \\.php$ {\n        fastcgi_pass unix:/tmp/php-cgi-84.sock;\n    }\n}\n";
+        assert!(own_imported(raw, Some("/run/x.sock")).contains("        fastcgi_pass unix:/run/x.sock;"));
+        assert_eq!(disown_imported(&own_imported(raw, Some("/run/x.sock"))), raw);
     }
 
     #[test]

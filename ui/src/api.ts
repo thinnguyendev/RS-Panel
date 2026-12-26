@@ -3,7 +3,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /** Folder the panel is served from, e.g. "/secret-entrance/". */
 export const BASE = location.pathname.endsWith('/') ? location.pathname : `${location.pathname.replace(/\/[^/]*\.html$/, '')}/`;
 
-export const apiUrl = (path: string) => `${BASE}api/${path}`;
+/** A signed-in sub account; null for administrators. */
+export interface Member { perms: string[]; limits: Record<string, number>; usage: Record<string, number>; private: boolean; must_change: boolean }
+let member: Member | null = null;
+let isSub = false;
+export const setSub = (v: boolean) => { isSub = v; if (!v) member = null; };
+export const setMember = (m: Member | null) => { member = m; };
+export const isMember = () => isSub;
+/** Administrators can do everything; the server checks it again. */
+export const can = (perm: string) => !isSub || !!member?.perms.includes(perm);
+
+/** Sub accounts have an API of their own; signing in is shared. */
+const SHARED = /^auth\/(status|login|logout|captcha|bootstrap|passkey(\/start)?)$/;
+export const apiUrl = (path: string) => `${BASE}api/${isSub && !SHARED.test(path) ? 'my/' : ''}${path}`;
 export const wsUrl = (path: string) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE}ws/${path}`;
 export const enc = encodeURIComponent;
 

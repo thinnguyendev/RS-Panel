@@ -90,13 +90,26 @@ pub fn san_covers(san: &str, domain: &str) -> bool {
 
 /// Issue a certificate with HTTP-01 validation through the site's webroot.
 pub async fn issue(state: &State, site: &Site) -> Res<Value> {
-    let h = hosting(state)?;
     if !site.ssl {
         return Err(AppError::bad("enable HTTPS on the site first"));
     }
-    let domain = &site.name;
+    // A sub account controls its own folder, so root does not write there.
+    let root = if crate::model::access::owner(state, "site", &site.name).is_some() {
+        if !site.managed {
+            return Err(AppError::bad("this site keeps the certificate of its original configuration; upload one, or ask an administrator"));
+        }
+        crate::model::pages::acme_root(state).to_string_lossy().to_string()
+    } else {
+        site.root.clone()
+    };
+    obtain(state, &site.name, &site.aliases, &root).await
+}
+
+/// Get a certificate for `domain`, answering the check from `root`.
+pub async fn obtain(state: &State, domain: &String, aliases: &[String], root: &str) -> Res<Value> {
+    let h = hosting(state)?;
     // Ensure the webroot exists so HTTP-01 can be validated.
-    let challenge = std::path::Path::new(&site.root).join(".well-known/acme-challenge");
+    let challenge = std::path::Path::new(root).join(".well-known/acme-challenge");
     tokio::fs::create_dir_all(&challenge).await?;
 
     // HTTP-01 must be reachable on port 80. Make sure a temporary vhost lets
@@ -108,13 +121,13 @@ pub async fn issue(state: &State, site: &Site) -> Res<Value> {
         "-d".into(),
         domain.clone(),
     ];
-    for a in &site.aliases {
+    for a in aliases {
         args.push("-d".into());
         args.push(a.clone());
     }
     args.extend([
         "-w".into(),
-        site.root.clone(),
+        root.to_string(),
         "--keylength".into(),
         "ec-256".into(),
         "--force".into(),
@@ -130,7 +143,7 @@ pub async fn issue(state: &State, site: &Site) -> Res<Value> {
         ));
     }
 
-    let cert_dir = std::path::Path::new(&h.cert_dir).join(&site.name);
+    let cert_dir = std::path::Path::new(&h.cert_dir).join(domain);
     tokio::fs::create_dir_all(&cert_dir).await?;
     let fullchain = cert_dir.join("fullchain.pem");
     let privkey = cert_dir.join("privkey.pem");
@@ -163,6 +176,24 @@ pub async fn issue(state: &State, site: &Site) -> Res<Value> {
     // The vhost must point at the new cert, then reload Nginx.
     hosting::nginx_reload(state).await?;
     Ok(json!({ "issued": true, "cert": hosting::cert_details(&fullchain).0 }))
+}
+
+/// Renewals answer their check from the folder used last time; a site that
+/// changed hands is answered from another one.
+pub fn set_webroot(state: &State, domain: &str, root: &str) {
+    let Ok(h) = hosting(state) else { return };
+    for dir in [format!("{domain}_ecc"), domain.to_string()] {
+        let path = std::path::Path::new(&h.acme_home).join(dir).join(format!("{domain}.conf"));
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        // DNS checks ("dns_...") and comma lists are left alone.
+        let new: String = text
+            .lines()
+            .map(|l| if l.starts_with("Le_Webroot='/") && !l.contains(',') { format!("Le_Webroot='{root}'\n") } else { format!("{l}\n") })
+            .collect();
+        if new != text {
+            let _ = std::fs::write(&path, new);
+        }
+    }
 }
 
 /// Run acme.sh's normal cron pass. Only certificates that are due for renewal

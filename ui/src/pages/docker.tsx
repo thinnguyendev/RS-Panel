@@ -1,9 +1,9 @@
-import { DEL, enc, GET, POST, PUT, useApi } from '../api';
+import { can, DEL, enc, GET, isMember, POST, PUT, useApi } from '../api';
 import { useSession } from '../app';
 import { fmtAgo, fmtBytes, fmtPct, plural } from '../format';
 import { useQueryState } from '../router';
 import { Button, confirm, Dialog, Empty, Facts, FormDialog, Load, LogView, openDialog, Panel, Search, Status, Table, Tabs, Tag, TextField, toast, Two, useForm, type Tone } from '../ui';
-import { openEditor, openLog, startJob } from '../ui/shared';
+import { handBack, openEditor, openLog, startJob } from '../ui/shared';
 
 const TONE: Record<string, Tone> = { running: 'ok', exited: 'neutral', created: 'neutral', paused: 'warn', restarting: 'warn', dead: 'bad' };
 const SKELETON = 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "127.0.0.1:8081:80"\n';
@@ -27,10 +27,11 @@ function Containers() {
         { head: 'Ports', cell: (c) => { const p: string[] = c.ports.filter((x: string) => x.includes('->')); return p.length ? <span className="mono" title={p.join('\n')}>{p[0]!.replace('0.0.0.0:', '')}{p.length > 1 && ` +${p.length - 1}`}</span> : ''; } },
       ]} actions={(c) => { const on = c.state === 'running'; return [
         { label: 'Logs', icon: 'receipt_long', main: true, onClick: () => openLog(c.name, `docker/containers/${c.id}/logs?tail=500`, (r) => r.logs ?? '', c.image) },
-        on ? { label: 'Restart', icon: 'restart_alt', main: true, onClick: () => act(c, 'restart', 'restarted') } : { label: 'Start', icon: 'play_arrow', main: true, onClick: () => act(c, 'start', 'started') },
+        can('docker.control') && (on ? { label: 'Restart', icon: 'restart_alt', main: true, onClick: () => act(c, 'restart', 'restarted') } : { label: 'Start', icon: 'play_arrow', main: true, onClick: () => act(c, 'start', 'started') }),
         { label: 'Resource use', icon: 'monitoring', onClick: () => { openDialog((close) => <StatsDialog c={c} close={close} />); } },
-        on && { label: 'Stop', icon: 'stop', onClick: async () => { if (await confirm({ title: `Stop ${c.name}?`, action: 'Stop' })) await act(c, 'stop', 'stopped'); } },
-        { label: 'Remove', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Remove ${c.name}?`, body: 'The container and any data outside volumes are deleted.', action: 'Remove', danger: true })) await act(c, 'remove', 'removed'); } },
+        on && can('docker.control') && { label: 'Stop', icon: 'stop', onClick: async () => { if (await confirm({ title: `Stop ${c.name}?`, action: 'Stop' })) await act(c, 'stop', 'stopped'); } },
+        !c.project && handBack('container', c.name, q.reload),
+        !isMember() && { label: 'Remove', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Remove ${c.name}?`, body: 'The container and any data outside volumes are deleted.', action: 'Remove', danger: true })) await act(c, 'remove', 'removed'); } },
       ]; }} />}</Load>
     </Panel>
   );
@@ -47,20 +48,25 @@ function Apps() {
   const act = async (a: any, action: string) => {
     const r = await POST(`apps/${enc(a.name)}/action`, { action });
     if (action === 'logs') openDialog((close) => <Dialog size="full" title={a.name} close={close}><LogView text={r.output || ''} /></Dialog>);
-    else toast(`${a.name}: ${action === 'up' ? 'deployed' : 'stopped'}`);
+    else toast(`${a.name}: ${{ up: 'deployed', start: 'started', restart: 'restarted' }[action] ?? 'stopped'}`);
   };
   const edit = async (a: any) => { const r = await GET(`apps/${enc(a.name)}/compose`); openEditor({ title: a.name, meta: a.dir, name: 'compose.yml', text: r.content ?? SKELETON, save: (compose) => PUT(`apps/${enc(a.name)}`, { compose }) }); };
   return (
-    <Panel title="Compose apps" actions={<Button icon="add" kind="filled" onClick={() => { openDialog((close) => <NewApp close={close} done={q.reload} />); }}>New app</Button>}>
-      <Load q={q}>{(d) => <Table rows={d.apps} id={(a) => a.name} empty={<Empty icon="layers" title="No apps yet">Write a docker-compose.yml here and deploy it with one click.</Empty>} columns={[
+    <Panel title="Compose apps" actions={!isMember() && <Button icon="add" kind="filled" onClick={() => { openDialog((close) => <NewApp close={close} done={q.reload} />); }}>New app</Button>}>
+      <Load q={q}>{(d) => <Table rows={d.apps} id={(a) => a.name} empty={<Empty icon="layers" title="No apps yet">{isMember() ? 'Your administrator can hand one over to you.' : 'Write a docker-compose.yml here and deploy it with one click.'}</Empty>} columns={[
         { head: 'App', cell: (a) => a.name }, { head: 'Folder', grow: true, cell: (a) => <span className="mono">{a.dir}</span> }, { head: '', cell: (a) => !a.has_compose && <Tag tone="warn">no compose file</Tag> },
-      ]} actions={(a) => [
+      ]} actions={(a) => (isMember() ? [
+        can('docker.control') && { label: 'Start', icon: 'play_arrow', main: true, onClick: () => act(a, 'start') },
+        can('docker.control') && { label: 'Restart', icon: 'restart_alt', main: true, onClick: () => act(a, 'restart') },
+        can('docker.control') && { label: 'Stop', icon: 'stop', onClick: () => act(a, 'stop') },
+        handBack('app', a.name, q.reload),
+      ] : [
         { label: 'Deploy', icon: 'publish', main: true, disabled: !a.has_compose, onClick: () => act(a, 'up') },
         { label: 'Edit compose file', icon: 'edit', main: true, onClick: () => edit(a) },
         { label: 'Logs', icon: 'receipt_long', onClick: () => act(a, 'logs') },
         { label: 'Stop', icon: 'stop', onClick: async () => { if (await confirm({ title: `Stop ${a.name}?`, body: 'Its containers are removed. Volumes are kept.', action: 'Stop' })) await act(a, 'down'); } },
         { label: 'Delete', icon: 'delete', danger: true, onClick: async () => { if (await confirm({ title: `Delete ${a.name}?`, body: `The app folder ${a.dir} is deleted.`, action: 'Delete app', danger: true, type: a.name })) { await DEL(`apps/${enc(a.name)}`); toast('App deleted'); await q.reload(); } } },
-      ]} />}</Load>
+      ])} />}</Load>
     </Panel>
   );
 }
@@ -102,7 +108,7 @@ export default function Docker() {
   if (!health.docker) return <Empty icon="deployed_code" title="Docker is not available">Install Docker or start its service, then reload this page.</Empty>;
   return (
     <>
-      <Tabs value={tab} onChange={setTab} items={[{ id: 'containers', label: 'Containers' }, { id: 'apps', label: 'Compose apps' }, { id: 'images', label: 'Images' }, { id: 'volumes', label: 'Volumes' }, { id: 'networks', label: 'Networks' }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ id: 'containers', label: 'Containers' }, { id: 'apps', label: 'Compose apps' }, ...(isMember() ? [] : [{ id: 'images' as const, label: 'Images' }, { id: 'volumes' as const, label: 'Volumes' }, { id: 'networks' as const, label: 'Networks' }])]} />
       {tab === 'containers' ? <Containers /> : tab === 'apps' ? <Apps /> : <Resources key={tab} kind={tab} />}
     </>
   );

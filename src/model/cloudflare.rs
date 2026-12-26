@@ -8,7 +8,6 @@
 //! Every operation is allow-listed to records of a zone the token can see;
 //! there is no free-form HTTP proxy here.
 
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 

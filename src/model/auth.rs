@@ -17,7 +17,7 @@ type HmacSha1 = Hmac<Sha1>;
 
 pub struct SessionStore {
     inner: Mutex<HashMap<String, Session>>,
-    login_failures: Mutex<HashMap<String, (u32, Instant)>>,
+    pub guard: crate::model::guard::Guard,
 }
 
 pub struct Session {
@@ -30,7 +30,7 @@ impl SessionStore {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
-            login_failures: Mutex::new(HashMap::new()),
+            guard: Default::default(),
         }
     }
 
@@ -71,28 +71,6 @@ impl SessionStore {
     /// deleted or renamed, so old tokens cannot keep acting as them).
     pub fn revoke_user(&self, user_id: i64) {
         self.inner.lock().unwrap().retain(|_, s| s.user_id != user_id);
-    }
-
-    /// Returns true if this IP may attempt a login (rate limit 8 failures / 5 min).
-    pub fn allow_login_attempt(&self, ip: &str) -> bool {
-        let mut map = self.login_failures.lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(300));
-        match map.get(ip) {
-            Some((n, _)) if *n >= 8 => false,
-            _ => true,
-        }
-    }
-
-    pub fn record_login_failure(&self, ip: &str) {
-        let mut map = self.login_failures.lock().unwrap();
-        let e = map.entry(ip.to_string()).or_insert((0, Instant::now()));
-        e.0 += 1;
-        e.1 = Instant::now();
-    }
-
-    pub fn clear_login_failures(&self, ip: &str) {
-        self.login_failures.lock().unwrap().remove(ip);
     }
 }
 

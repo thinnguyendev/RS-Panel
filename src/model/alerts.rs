@@ -221,6 +221,10 @@ async fn evaluate(state: &State, cfg: &AlertSettings) -> Vec<Finding> {
 
     // --- scheduled backups ---
     for p in crate::model::schedule::load(state) {
+        // Alerts go to administrators, who must not learn about private accounts.
+        if p.owner != 0 && !state.db.account(p.owner).ok().flatten().is_some_and(|a| !a.private) {
+            continue;
+        }
         if p.enabled && p.last_status == "failed" {
             let what = if p.target.is_empty() { p.kind.clone() } else { p.target.clone() };
             out.push(Finding {

@@ -12,7 +12,9 @@ Restart=on-failure
 RestartSec=3
 # Runs as root because it manages Nginx, systemd, MariaDB, UFW, Pure-FTPd,
 # acme.sh and Docker. The terminal drops privileges to `terminal_user` when set.
-User=root
+# No User= line on purpose: root is the default, and naming it together with
+# NoNewPrivileges makes systemd drop CAP_SETUID, which PostgreSQL commands and
+# sub accounts need.
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=full

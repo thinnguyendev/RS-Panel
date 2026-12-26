@@ -30,6 +30,11 @@ Account
   user rename OLD NEW        Rename an account
   totp disable [USER]        Disable two-factor authentication (recovery)
 
+Sign-in protection
+  captcha show               Print the captcha in use
+  captcha off                Turn the captcha off (recovery; works at once)
+  restart                    Also clears addresses blocked after failed sign-ins
+
 Entrance
   entrance show              Print the current secret entrance
   entrance set PATH          Set a new entrance (updates the Nginx vhost too)
@@ -74,6 +79,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         "password" => password(rest).await,
         "user" => user(rest).await,
         "totp" => totp(rest).await,
+        "captcha" => captcha(rest),
         "entrance" => entrance(rest).await,
         other => {
             eprintln!("unknown command: {other}\n");
@@ -348,6 +354,25 @@ async fn user(rest: &[String]) -> anyhow::Result<()> {
         }
         other => anyhow::bail!("unknown user command: {other}\n{HELP}"),
     }
+}
+
+/// The running panel picks the change up within a few seconds.
+fn captcha(rest: &[String]) -> anyhow::Result<()> {
+    use crate::model::guard::{Policy, Provider};
+    let (_, cfg) = load_config()?;
+    let db = open_db(&cfg)?;
+    let mut p = Policy::load(&db);
+    match rest.first().map(String::as_str) {
+        Some("show") => println!("captcha: {}", serde_json::to_value(p.captcha)?.as_str().unwrap_or("off")),
+        Some("off") => {
+            p.captcha = Provider::Off;
+            p.save(&db)?;
+            db.audit("cli", "captcha_off_cli", "")?;
+            println!("captcha is off");
+        }
+        _ => anyhow::bail!("usage: rspanel captcha show|off"),
+    }
+    Ok(())
 }
 
 async fn totp(rest: &[String]) -> anyhow::Result<()> {

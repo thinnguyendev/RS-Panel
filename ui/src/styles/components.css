@@ -228,8 +228,8 @@ a.stat:hover { text-decoration: none; background: var(--md-sys-color-surface-con
 .sheet.full { inline-size: min(1400px, 100%); block-size: 100%; }
 .sheet > header { display: flex; align-items: center; gap: 8px; padding: 12px 10px 8px 20px; }
 .sheet > header h2 { font: 500 17px/24px var(--md-ref-typeface-brand); }
-.sheet-body { flex: 1 1 auto; min-block-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 4px 20px 12px; overflow: auto; overscroll-behavior: contain; }
-.sheet.full .sheet-body { padding: 0; align-content: stretch; gap: 0; }
+.sheet-body { flex: 1 1 auto; min-block-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; grid-auto-rows: max-content; gap: 12px; padding: 4px 20px 12px; overflow: auto; overscroll-behavior: contain; }
+.sheet.full .sheet-body { padding: 0; align-content: stretch; grid-auto-rows: auto; gap: 0; }
 .sheet > footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 8px 20px 16px; }
 .sheet .panel { background: none; }
 @media (max-width: 599px) {

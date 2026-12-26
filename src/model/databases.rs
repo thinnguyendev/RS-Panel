@@ -36,6 +36,12 @@ fn quote_ident(name: &str) -> Res<String> {
     Ok(format!("`{}`", name.replace('`', "``")))
 }
 
+/// In a GRANT, "_" matches any character unless it is escaped, so rights on
+/// "a_b" would also cover "axb".
+fn grant_pattern(name: &str) -> Res<String> {
+    Ok(quote_ident(name)?.replace('_', "\\_"))
+}
+
 fn mysql_env(pw: &str) -> Vec<(&'static str, &str)> {
     vec![("MYSQL_PWD", pw)]
 }
@@ -65,8 +71,10 @@ async fn mysql_available() -> bool {
 
 pub async fn list(state: &State) -> Res<Value> {
     let mut out = serde_json::Map::new();
+    let see = crate::model::access::scope(state, "mysql")?;
+    let see_user = crate::model::access::scope(state, "dbuser")?;
     if !mysql_available().await {
-        return Ok(json!({ "mysql": { "available": false, "databases": [], "error": "mysql client not found" }, "postgres": { "available": false, "databases": [] } }));
+        return Ok(json!({ "mysql": { "available": false, "databases": [], "error": "mysql client not found" }, "postgres": postgres_summary(state).await }));
     }
     let dbs = match mysql(
         state,
@@ -74,7 +82,7 @@ pub async fn list(state: &State) -> Res<Value> {
     )
     .await
     {
-        Ok(text) => text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+        Ok(text) => text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && see(l)).collect::<Vec<_>>(),
         Err(e) => {
             out.insert("mysql_error".into(), json!(e.msg));
             Vec::new()
@@ -102,7 +110,9 @@ pub async fn list(state: &State) -> Res<Value> {
         for line in text.lines() {
             let mut it = line.split('\t');
             if let (Some(u), Some(h)) = (it.next(), it.next()) {
-                users.push(json!({ "user": u, "host": h }));
+                if see_user(&format!("mysql:{u}")) {
+                    users.push(json!({ "user": u, "host": h }));
+                }
             }
         }
     }
@@ -113,11 +123,14 @@ pub async fn list(state: &State) -> Res<Value> {
         .collect();
     Ok(json!({
         "mysql": { "available": error.is_none(), "error": error, "databases": databases, "users": users },
-        "postgres": postgres_summary().await,
+        "postgres": postgres_summary(state).await,
     }))
 }
 
-async fn postgres_summary() -> Value {
+async fn postgres_summary(state: &State) -> Value {
+    let (Ok(see), Ok(see_user)) = (crate::model::access::scope(state, "postgres"), crate::model::access::scope(state, "dbuser")) else {
+        return json!({ "available": false, "databases": [] });
+    };
     let available = crate::model::cmd::run("runuser", &["-u", "postgres", "--", "psql", "-Atc", "select 1"], Duration::from_secs(15))
         .await
         .map(|o| o.success)
@@ -141,14 +154,14 @@ async fn postgres_summary() -> Value {
     let mut dbs: Vec<Value> = Vec::new();
     if let Ok(o) = out {
         for line in o.stdout.lines() {
-            if let Some((name, size)) = line.trim().rsplit_once('|') {
+            if let Some((name, size)) = line.trim().rsplit_once('|').filter(|(n, _)| see(n)) {
                 dbs.push(json!({ "name": name, "size": size.parse::<u64>().ok() }));
             }
         }
     }
     let users: Vec<Value> = psql("SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname<>'postgres' ORDER BY 1")
         .await
-        .map(|t| t.lines().map(|u| json!({ "user": u.trim() })).collect())
+        .map(|t| t.lines().map(str::trim).filter(|u| see_user(&format!("postgres:{u}"))).map(|u| json!({ "user": u })).collect())
         .unwrap_or_default();
     json!({ "available": true, "databases": dbs, "users": users })
 }
@@ -178,10 +191,11 @@ pub async fn create(state: &State, req: CreateDbReq) -> Res<Value> {
             return Err(AppError::bad("password must be at least 8 characters"));
         }
         let pw = req.password.replace('\\', "\\\\").replace('\'', "''");
+        let pattern = grant_pattern(&name)?;
         mysql(
             state,
             &format!(
-                "CREATE USER IF NOT EXISTS '{user}'@'localhost' IDENTIFIED BY '{pw}'; GRANT ALL PRIVILEGES ON {ident}.* TO '{user}'@'localhost'; FLUSH PRIVILEGES;"
+                "CREATE USER IF NOT EXISTS '{user}'@'localhost' IDENTIFIED BY '{pw}'; GRANT ALL PRIVILEGES ON {pattern}.* TO '{user}'@'localhost'; FLUSH PRIVILEGES;"
             ),
         )
         .await?;
@@ -191,7 +205,9 @@ pub async fn create(state: &State, req: CreateDbReq) -> Res<Value> {
 
 pub async fn drop_db(state: &State, name: &str) -> Res<Value> {
     let ident = quote_ident(name)?;
+    crate::model::access::require(state, "mysql", name)?;
     mysql(state, &format!("DROP DATABASE IF EXISTS {ident};")).await?;
+    state.db.set_owner("mysql", name, None)?;
     Ok(json!({ "ok": true }))
 }
 
@@ -219,7 +235,10 @@ pub async fn backup(state: &State, name: &str) -> Res<Value> {
         let _ = tokio::fs::remove_file(&path).await;
         return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("mysqldump: {}", out.error_text())));
     }
-    let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+    if let Some((id, _)) = crate::model::access::owner(state, "mysql", name) {
+        state.db.set_owner("backup", &file_name, Some(id))?;
+    }
+    let size = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
     Ok(json!({ "ok": true, "file": file_name, "size": size }))
 }
 
@@ -257,11 +276,12 @@ pub async fn create_pg(state: &State, req: CreateDbReq) -> Res<Value> {
 }
 
 pub async fn drop_pg(state: &State, name: &str) -> Res<Value> {
-    let _ = state;
     if !valid_db_name(name) {
         return Err(AppError::bad("invalid database name"));
     }
+    crate::model::access::require(state, "postgres", name)?;
     psql(&format!("DROP DATABASE IF EXISTS \"{name}\";")).await?;
+    state.db.set_owner("postgres", name, None)?;
     Ok(json!({ "ok": true }))
 }
 
@@ -283,7 +303,10 @@ pub async fn backup_pg(state: &State, name: &str) -> Res<Value> {
         let _ = tokio::fs::remove_file(&path).await;
         return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("pg_dump: {}", out.error_text())));
     }
-    let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+    if let Some((id, _)) = crate::model::access::owner(state, "postgres", name) {
+        state.db.set_owner("backup", &file_name, Some(id))?;
+    }
+    let size = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
     Ok(json!({ "ok": true, "file": file_name, "size": size }))
 }
 
@@ -297,12 +320,13 @@ pub struct BackupFile {
 pub async fn backups(state: &State) -> Res<Vec<BackupFile>> {
     let dir = state.cfg.data_path("backups");
     let mut out = Vec::new();
+    let see = crate::model::access::scope(state, "backup")?;
     let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
         return Ok(out);
     };
     while let Ok(Some(entry)) = rd.next_entry().await {
         if let Ok(md) = entry.metadata().await {
-            if md.is_file() {
+            if md.is_file() && see(&entry.file_name().to_string_lossy()) {
                 let modified = md
                     .modified()
                     .ok()
@@ -349,6 +373,7 @@ fn check_user(state: &State, engine: &str, user: &str) -> Res<()> {
     if !valid_user_name(user) || reserved {
         return Err(AppError::bad("this account cannot be managed here"));
     }
+    crate::model::access::require(state, "dbuser", &format!("{engine}:{user}"))?;
     Ok(())
 }
 
@@ -377,8 +402,10 @@ pub async fn drop_user(state: &State, engine: &str, user: &str, host: &str) -> R
             return Err(AppError::bad("invalid host"));
         }
         mysql(state, &format!("DROP USER '{user}'@'{host}';")).await?;
+        state.db.set_owner("dbuser", &format!("mysql:{user}"), None)?;
     } else {
         psql(&format!("DROP ROLE \"{user}\";")).await?;
+        state.db.set_owner("dbuser", &format!("postgres:{user}"), None)?;
     }
     Ok(())
 }
@@ -419,6 +446,15 @@ pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file:
     let path = tokio::fs::canonicalize(crate::model::backup::resolve(state, file)?)
         .await
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "backup not found"))?;
+    let owner = crate::model::access::owner(state, engine, name).map(|o| o.0);
+    if let (Some(id), "mysql") = (owner, engine) {
+        return restore_confined(state, admin, name, file, &path, id).await;
+    }
+    if owner.is_some() {
+        // psql can run commands on the server, so a dump is only trusted from
+        // administrators.
+        return Err(AppError::bad("PostgreSQL dumps of a sub account can only be restored from the command line"));
+    }
     let (safety, import) = match engine {
         "mysql" => {
             let cfg = state.cfg.mysql.as_ref();
@@ -440,6 +476,70 @@ pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file:
     crate::model::jobs::start(state, "restore", &format!("Restore {name} from {file}"), admin, &script).await
 }
 
+/// A dump from a sub account may contain anything. It is loaded with a
+/// temporary MySQL user that only reaches this database, by a client running as
+/// the account's Linux user, because the client itself can start programs.
+async fn restore_confined(state: &State, admin: &str, name: &str, file: &str, path: &std::path::Path, id: i64) -> Res<crate::model::jobs::Job> {
+    use crate::model::jobs::sq;
+    use rand::RngCore;
+    let (uid, gid) = crate::model::isolate::ensure_user(state, id).await?;
+    let safety = backup(state, name).await?;
+    let mut raw = [0u8; 20];
+    rand::thread_rng().fill_bytes(&mut raw);
+    let (user, pw) = (format!("rsp_tmp_{}", hex::encode(&raw[..5])), hex::encode(&raw[5..]));
+    mysql(state, &format!("CREATE USER '{user}'@'localhost' IDENTIFIED BY '{pw}'; GRANT ALL PRIVILEGES ON {}.* TO '{user}'@'localhost'; FLUSH PRIVILEGES;", grant_pattern(name)?)).await?;
+    let cfg = state.cfg.mysql.as_ref();
+    let (root, root_pw) = (cfg.map_or("root", |c| c.user.as_str()), cfg.map_or("", |c| c.password.as_str()));
+    let script = format!(
+        "echo {note}\nMYSQL_PWD={pw} HOME=/nonexistent setpriv --reuid={uid} --regid={gid} --clear-groups --no-new-privs mysql --local-infile=0 -u {user} {db} < {file} && echo 'Restore finished'\ncode=$?\nMYSQL_PWD={rpw} mysql -u {root} -e {drop}\n(exit $code)",
+        note = sq(&format!("Safety copy of the current data: {}", safety["file"].as_str().unwrap_or(""))),
+        db = sq(name),
+        file = sq(&path.to_string_lossy()),
+        rpw = sq(root_pw),
+        root = sq(root),
+        drop = sq(&format!("DROP USER IF EXISTS '{user}'@'localhost'")),
+    );
+    let job = crate::model::jobs::start(state, "restore", &format!("Restore {name} from {file}"), admin, &script).await;
+    if job.is_err() {
+        let _ = mysql(state, &format!("DROP USER IF EXISTS '{user}'@'localhost';")).await;
+    }
+    job
+}
+
+/// A database a sub account asks for: neither it nor its user may exist yet.
+pub async fn create_new(state: &State, engine: &str, req: CreateDbReq) -> Res<Value> {
+    let (name, user) = (req.name.trim().to_string(), req.user.trim().to_string());
+    if !valid_db_name(&name) || matches!(name.as_str(), "mysql" | "sys" | "information_schema" | "performance_schema" | "phpmyadmin" | "postgres" | "template0" | "template1") {
+        return Err(AppError::bad("invalid database name"));
+    }
+    if !valid_user_name(&user) || user.starts_with("rsp_tmp_") {
+        return Err(AppError::bad("enter a user name for the database: letters, digits, dots, dashes or underscores"));
+    }
+    check_password(&req.password)?;
+    let sql = |a: &str, b: &str| format!("SELECT (SELECT COUNT(*) FROM {a}) + (SELECT COUNT(*) FROM {b});");
+    let count = match engine {
+        "mysql" => mysql(state, &sql(&format!("information_schema.schemata WHERE schema_name='{name}'"), &format!("mysql.user WHERE user='{user}'"))).await?,
+        "postgres" => psql(&sql(&format!("pg_database WHERE datname='{name}'"), &format!("pg_roles WHERE rolname='{user}'"))).await?,
+        _ => return Err(AppError::bad("unknown database engine")),
+    };
+    if count.trim() != "0" {
+        return Err(AppError::bad("this database or user name is already taken on the server"));
+    }
+    if engine == "mysql" { create(state, req).await? } else { create_pg(state, req).await? };
+    crate::model::access::claim(state, engine, &name)?;
+    crate::model::access::claim(state, "dbuser", &format!("{engine}:{user}"))?;
+    Ok(json!({ "ok": true, "name": name }))
+}
+
+/// Database users that have rights on this database and on no other.
+pub async fn users_of(state: &State, engine: &str, name: &str) -> Vec<String> {
+    let text = match engine {
+        "mysql" => mysql(state, &format!("SELECT User FROM mysql.db GROUP BY User HAVING COUNT(DISTINCT Db)=1 AND REPLACE(MIN(Db),'\\\\_','_')={};", sql_str(name))).await,
+        _ => return vec![],
+    };
+    text.map(|t| t.lines().map(|l| l.trim().to_string()).filter(|u| check_user(state, engine, u).is_ok()).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +549,7 @@ mod tests {
         assert_eq!(sql_str("a'b"), "'a''b'");
         assert_eq!(sql_str("a\\"), "'a\\\\'");
         assert_eq!(dump_stem("a$b"), "a_b");
+        assert_eq!(grant_pattern("a_b").unwrap(), "`a\\_b`");
         assert!(valid_db_host("%") && valid_db_host("10.0.0.0/255.0.0.0") && !valid_db_host("a'b"));
     }
 }

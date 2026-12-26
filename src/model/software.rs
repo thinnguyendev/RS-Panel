@@ -602,7 +602,7 @@ pub async fn change(state: &State, user: &str, id: &str, r: &ChangeReq) -> Res<J
             need(cur.is_some(), "this software is not installed")?;
             if id == "php" {
                 let code = r.series.replace('.', "");
-                let used: Vec<String> = if state.cfg.hosting.is_some() { crate::model::hosting::list_sites(state).await?.into_iter().filter(|s| s.kind == "php" && s.php_version == code).map(|s| s.name).collect() } else { vec![] };
+                let used: Vec<String> = if state.cfg.hosting.is_some() { crate::model::hosting::all_sites(state)?.into_iter().filter(|s| s.kind == "php" && s.php_version == code).map(|s| s.name).collect() } else { vec![] };
                 need(used.is_empty(), &format!("still used by {}", used.join(", ")))?;
             }
             // Data and configuration stay on disk; nothing is purged.

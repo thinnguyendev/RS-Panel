@@ -26,7 +26,9 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. |
 | **Cloudflare** | Standalone page: save an API token (verified before saving, stored 0600 outside SQLite/backups, only a 4-char hint is shown), pick a zone, create/edit/delete DNS records (A/AAAA/CNAME/TXT/MX/NS/CAA/SRV/PTR, proxied toggle, priority, TTL, comments) and point managed sites at this server's public IP. |
 | **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and optional webhook/email notification with a test button. Open alerts surface on the dashboard. |
-| **Accounts & backups** | Schedule daily, weekly or monthly backups of website files, databases and the panel, keep a set number of copies, and send them off-site with rclone; a failed run raises an alert. Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
+| **Accounts & backups** | Schedule daily, weekly or monthly backups of website files, databases and the panel, up to 24 times a day, keep a set number of copies, and send them to **Google Drive** (your own Google app, folder names from a template, separate retention, optionally without a local copy) or off-site with rclone; a failed run raises an alert. Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
+| **Sub accounts** | Accounts for people who should manage only their own websites, files, databases, FTP logins, containers and backups. 17 permissions, limits, their own port (which serves nothing of the administrators' panel) and an optional domain with certificate. Administrators hand websites, databases, Compose apps, containers and FTP logins to an account and back. Whether administrators can see into an account is chosen when it is created and cannot be changed later. Suspending an account pauses its websites and FTP logins. |
+| **Visitor pages** | Pages for 403, 404, 500, 502, 503, 504, maintenance, suspended sites, new sites and unknown domains, with an editor and preview. |
 | **Files & terminal** | Sandboxed file manager with breadcrumbs, drag-and-drop upload, rename, copy, permissions (chmod), archive (`.tar.gz`) and extract, delete, download and a **CodeMirror code editor** (JSON, JS/TS, CSS, HTML/PHP, YAML, Markdown, shell, SQL, Nginx, Dockerfile, C/Python/Go…). PTY-backed web terminal with privilege drop via `terminal_user`. |
 | **Monitoring** | CPU, load, RAM/swap, disks, network and processes (with owner, command line, stop and force stop) with charts and live WebSocket updates; a domain checker for DNS, HTTP and TLS expiry. |
 | **System** | Ubuntu/Debian package updates (all, security only or one), automatic security updates, hostname, time zone, swap file, restart and shut down (typed confirmation), a disk usage browser and clean-up of caches, old logs and unused packages. |
@@ -37,7 +39,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Node.js** | Versions per login account through nvm: install, choose the default, remove. |
 | **System components** | Pure-FTPd, OpenSSH, Fail2Ban, UFW and the panel itself: state, config test and an editor that rolls back on failure. |
 | **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. Authorized SSH keys per account (add, remove), and manual Fail2Ban ban and unban. |
-| **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, rate limiting, audit log. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
+| **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, **passkeys**, an optional domain for the panel, a switch for **full or limited root access** (file manager, terminal, service sandbox), session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, audit log. **Sign-in protection** (Settings): how many failed sign-ins block an address and for how long, a request limit, a list of blocked addresses with unblock, and an optional captcha: a picture made by the panel, Google reCAPTCHA v2 or hCaptcha. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
 The backend is a single static binary (~8 MB release, no Python/Node runtime).
 The frontend is a React app that is built ahead of time: `web/` holds the
@@ -208,6 +210,7 @@ rspanel user list                 # list accounts
 rspanel user create NAME          # create an extra account
 rspanel user rename OLD NEW       # rename an account
 rspanel totp disable [USER]       # emergency 2FA recovery
+rspanel captcha show|off          # captcha recovery, works on a running panel
 
 rspanel entrance show             # print the current secret entrance + URL
 rspanel entrance set PATH         # set a specific entrance
@@ -245,9 +248,17 @@ See [`config.example.toml`](./config.example.toml). Key fields:
 ## API overview
 
 All endpoints are under `<entrance>/api` and require the session cookie (except
-`auth/status`, `auth/login`, `auth/bootstrap`, `auth/logout`).
+`auth/status`, `auth/captcha`, `auth/login`, `auth/bootstrap`, `auth/logout`,
+`auth/passkey`, `auth/passkey/start`). Sub accounts can only use the routes under
+`<entrance>/api/my`, which mirror the ones below as far as their permissions go
+(`member_routes` in `src/main.rs`, `access::needs`).
 
 - Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`
+- Sign-in protection: `GET /api/auth/captcha` (public), `GET|PUT /api/signin-protection`, `DELETE /api/signin-protection/block`
+- Passkeys: `POST /api/auth/passkey/start`, `POST /api/auth/passkey` (public), `GET|POST /api/auth/passkeys`, `POST /api/auth/passkeys/start`, `DELETE /api/auth/passkeys/{id}`
+- Sub accounts: `POST /api/users` (`sub`, `private`, `perms`, `limits`, `port`), `PUT /api/users/{name}/{access,domain}`, `POST /api/users/{name}/suspend`, `DELETE /api/users/{name}?purge=`, `GET /api/resources`, `POST /api/transfer`
+- Panel: `GET|PUT /api/panel-domain`, `GET|PUT /api/root-access`, `GET|PUT /api/pages`, `GET|PUT /api/pages/{id}`
+- Google Drive: `GET|DELETE /api/drive`, `POST /api/drive/{connect,poll,test}`
 - Health: `GET /api/health` (Docker, Nginx/Caddy, hosting, entrance, version, timezone, server_timezone)
 - Preferences: `GET /api/prefs`, `PUT /api/prefs` (time zone), `GET /api/timezones` (IANA list)
 - Hosting: `GET|POST /api/sites`, `GET|PUT|DELETE /api/sites/{name}`, `POST /api/sites/sync`, `GET /api/sites/logs/{name}`, `GET /api/sites/{name}/vhost`, `PUT /api/sites/{name}/state`, `PUT /api/sites/{name}/aliases`
@@ -277,7 +288,39 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 ## Security notes
 
 - Argon2id password hashing, TOTP (RFC 6238) with a ±1 step window, hashed/opaque
-  session tokens, login rate limit (8 failures / 5 min per IP).
+  session tokens.
+- Sign-in protection (defaults): 8 failures in 5 minutes block an address for 15
+  minutes; 1200 API requests a minute per signed-in address, 60 without a
+  session. IPv6 is counted per /64. Counters live in memory, so a restart
+  clears them. Behind a proxy, set `trust_proxy = true`, otherwise every visitor
+  shares one address.
+- Captcha: provider keys must pass a live test before they are saved. If the
+  provider is unreachable, run `rspanel captcha off`. The provider's script loads
+  only inside `captcha.html`, which has its own CSP; it runs on the panel's
+  origin and can see the panel address, so choose the built-in picture if that
+  matters to you.
+- Sub accounts: the panel's ordinary API refuses them by type, and every route
+  under `/api/my` is refused unless it is listed with a permission. Each account
+  has its own Linux user (`rsp<id>`) that owns its website files and runs its
+  PHP in a pool with `open_basedir`; its file manager runs in a process that
+  gives up root before it reads the request. Dumps are imported with a temporary
+  database user that reaches one database.
+- Private accounts are closed to administrators in the panel (websites, files,
+  databases, apps, containers, backups, schedules, activity, password reset).
+  This is not encryption: whoever has root on the server, through SSH, a cron
+  job or the panel's own terminal, can still read the data.
+- A sub account cannot edit Compose files, open a terminal, add cron jobs or
+  write Nginx directives, because each of these would give it root.
+- Passkeys require user verification and are bound to the domain they were made
+  for, so they need a domain with HTTPS. A passkey replaces password and code.
+- Root access is limited by default. Changing it needs the password.
+- Google Drive uses the scope `drive.file`: the panel reaches only files it
+  created. The client secret and token are stored in the panel database, which
+  is part of panel backups, and are never sent to the browser.
+- `rspanel.service` must not contain `User=root`: together with
+  `NoNewPrivileges` systemd then removes `CAP_SETUID`, and PostgreSQL commands
+  and sub accounts stop working. Replace the unit when you upgrade from 0.5 or
+  earlier.
 - Entrance path enforced twice (Nginx + Rust router); cookies scoped to it.
 - CSRF guard: non-GET `/api` requests with a mismatched `Origin` are rejected.
 - File manager path resolution canonicalizes and confines to `files_root`.
@@ -292,7 +335,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   auth endpoints themselves.
 - Config edits from the Software page write the file, run the component's
   config test, and restore the previous file when the test rejects it.
-- Response headers: `Content-Security-Policy` with `script-src 'self'` (the
+- Response headers (except `captcha.html`): `Content-Security-Policy` with `script-src 'self'` (the
   theme bootstrap is an external file, no inline scripts), `X-Frame-Options:
   DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
   `Permissions-Policy` (camera/microphone/geolocation/payment off) and
@@ -304,7 +347,9 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - A database cannot return to an older series. PostgreSQL versions are installed side by side; moving data between them is manual.
 - Copies built by aaPanel can be configured here, but aaPanel updates them.
 
-- Panel accounts share full root-level access; there are no roles or per-site permissions (no reseller / multi-tenant accounts).
+- Administrators share full access. Sub accounts have no disk quota and no CPU or memory limits, cannot install WordPress themselves, and cannot restore PostgreSQL dumps.
+- A website can be handed over only if its folder is inside `sites_root` and no other site uses it.
+- An account's port must be opened in the firewall, and browsers warn about its certificate until the account has a domain.
 - The Mail page manages an MTA that is already installed (sendmail on the default stack, or postfix); it does not install a mail server. Outbound port 25 must be open at the provider for external delivery.
 - DNS lookups use the system `dig`; the panel does not run an authoritative DNS server. Cloudflare management needs a token with **Zone → Zone → Read** and **Zone → DNS → Edit**; records are limited to the allow-listed types and names inside a zone the token can read. `RSPANEL_CLOUDFLARE_API` overrides the API base URL for tests only.
 - The Cloudflare token is written to `<data_dir>/cloudflare.token` mode 0600. It is not part of panel backups (the backup only packages the SQLite snapshot, `sites.json` and optionally the config).
@@ -345,6 +390,13 @@ src/
     host.rs            updates, hostname, swap, power, disk usage, clean-up
     jobs.rs            long tasks as transient systemd units with a log
     schedule.rs        backup plans, retention, off-site copies
+    gdrive.rs          Google Drive sign-in, upload, retention
+    access.rs          who may do and see what (sub accounts, private accounts)
+    isolate.rs         Linux user, PHP pool and file helper per sub account
+    gateway.rs         ports of sub accounts, domains of the panel
+    pages.rs           pages for visitors: errors, maintenance, suspended
+    passkey.rs         WebAuthn registration and sign-in
+    rootmode.rs        full or limited root access
     logs.rs            journal and /var/log reader
     traffic.rs         per-site access log statistics
     sshkeys.rs         authorized_keys per account
@@ -352,11 +404,13 @@ src/
   presenter/         use-cases shared by every interface
     auth.rs            bootstrap, login (rate limit + TOTP), logout
     accounts.rs        create/rename/password changes, TOTP lifecycle
+    members.rs         hand over, suspend and delete sub accounts
     entrance.rs        show/set/rotate the secret entrance + Nginx sync
     service.rs         start/stop/restart/status/logs of the panel unit
   view/              interfaces that expose the panel
     http.rs            cookies, `AuthUser` extractor, client IP, Origin guard
     api.rs             HTTP handlers (auth, docker, apps, files, system)
+    accounts_api.rs    HTTP handlers (accounts, /api/my and its gate)
     hosting_api.rs     HTTP handlers (sites, SSL, services, databases, ...)
     system_api.rs      HTTP handlers (jobs, host, logs, backup plans, traffic, ...)
     cli.rs             `rspanel <command>` shell interface

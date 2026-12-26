@@ -1,5 +1,5 @@
-//! Authentication use-cases: first-run bootstrap, login (password, rate limit
-//! and TOTP) and logout. Session tokens are returned to the view, which owns
+//! Authentication use-cases: first-run bootstrap, login (rate limit, captcha,
+//! password and TOTP) and logout. Session tokens are returned to the view, which owns
 //! the cookie and the HTTP status handling.
 
 use axum::http::StatusCode;
@@ -8,6 +8,7 @@ use crate::model::auth;
 use crate::model::config::State;
 use crate::model::db::User;
 use crate::model::err::{AppError, Res};
+use crate::model::guard;
 use crate::presenter::accounts;
 
 pub struct Login {
@@ -29,35 +30,52 @@ pub fn bootstrap(state: &State, username: &str, password: &str) -> Res<Login> {
     Ok(Login { user, token })
 }
 
-/// Verify credentials, apply the per-IP rate limit and issue a session.
-pub fn login(
+/// Verify the captcha and the credentials, apply the per-address limit and
+/// issue a session. `captcha_required` and `totp_required` ask for one more step.
+pub async fn login(
     state: &State,
     username: &str,
     password: &str,
     totp: Option<&str>,
+    captcha: Option<&str>,
     ip: &str,
+    portal: Option<i64>,
 ) -> Res<Login> {
-    if !state.sessions.allow_login_attempt(ip) {
+    let denied = |msg: &str| AppError::new(StatusCode::UNAUTHORIZED, msg);
+    let guard = &state.sessions.guard;
+    let policy = guard.policy(&state.db);
+    let needs_captcha = guard.captcha_needed(&policy, ip) && !guard.has_pass(ip, username);
+    if let Err(minutes) = guard.begin(&policy, ip) {
         return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "too many failed attempts, try again later",
+            format!("Too many failed sign-ins from your address. Try again in {minutes} min."),
         ));
     }
+    if needs_captcha {
+        let solved = match captcha {
+            Some(token) => guard::check_captcha(state, &policy, token).await,
+            None => Err(denied("captcha_required")),
+        };
+        // Not a password guess, so it does not count towards the block.
+        if !matches!(solved, Ok(true)) {
+            guard.refund(ip);
+        }
+        if !solved? {
+            return Err(denied("The captcha answer was not accepted. Try again."));
+        }
+    }
+    let failed = |user: &str, action: &str, msg: &str| -> Res<Login> {
+        state.db.audit(user, action, ip)?;
+        if guard.fail(&policy, ip) {
+            state.db.audit(user, "login_blocked", &format!("{ip} for {} min", policy.block_minutes))?;
+        }
+        Err(denied(msg))
+    };
     let Some((user, hash)) = state.db.find_user(username)? else {
-        state.sessions.record_login_failure(ip);
-        state.db.audit(username, "login_failed", ip)?;
-        return Err(AppError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid username or password",
-        ));
+        return failed(username, "login_failed", "invalid username or password");
     };
     if !auth::verify_password(password, &hash) {
-        state.sessions.record_login_failure(ip);
-        state.db.audit(&user.username, "login_failed", ip)?;
-        return Err(AppError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid username or password",
-        ));
+        return failed(&user.username, "login_failed", "invalid username or password");
     }
     if user.totp_enabled {
         let Some(secret) = user.totp_secret.as_deref() else {
@@ -67,24 +85,60 @@ pub fn login(
             ));
         };
         let Some(code) = totp else {
-            return Err(AppError::new(
-                StatusCode::UNAUTHORIZED,
-                "totp_required",
-            ));
+            // The captcha is spent; do not ask for another with the code.
+            guard.remember_pass(ip, username);
+            guard.refund(ip);
+            return Err(denied("totp_required"));
         };
         if !auth::verify_totp(secret, code) {
-            state.sessions.record_login_failure(ip);
-            state.db.audit(&user.username, "login_totp_failed", ip)?;
-            return Err(AppError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid TOTP code",
-            ));
+            return failed(&user.username, "login_totp_failed", "invalid TOTP code");
         }
     }
-    state.sessions.clear_login_failures(ip);
+    guard.drop_pass(ip, username);
+    enter(state, user, ip, portal)
+}
+
+/// Last step of every way to sign in: is this account allowed, and here?
+fn enter(state: &State, user: User, ip: &str, portal: Option<i64>) -> Res<Login> {
+    let guard = &state.sessions.guard;
+    guard.clear(ip);
+    let account = state.db.account(user.id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "invalid username or password"))?;
+    let here = match portal {
+        Some(id) => account.id == id,
+        // An account with a port of its own signs in there and nowhere else.
+        None => !account.sub || account.profile.port.is_none(),
+    };
+    if !here {
+        state.db.audit(&user.username, "login_failed", &format!("{ip} (wrong address)"))?;
+        return Err(AppError::new(StatusCode::FORBIDDEN, "This account cannot sign in at this address."));
+    }
+    if account.profile.suspended {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "This account is suspended. Contact your administrator."));
+    }
     let token = state.sessions.create(user.id, &user.username);
     state.db.audit(&user.username, "login", ip)?;
     Ok(Login { user, token })
+}
+
+/// Sign in with a passkey. It already proves device and person, so neither a
+/// captcha nor a two-step code is asked for.
+pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &crate::model::passkey::Reply, ip: &str, portal: Option<i64>) -> Res<Login> {
+    let guard = &state.sessions.guard;
+    let policy = guard.policy(&state.db);
+    if let Err(minutes) = guard.begin(&policy, ip) {
+        return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many failed sign-ins from your address. Try again in {minutes} min.")));
+    }
+    match crate::model::passkey::finish_login(state, headers, reply) {
+        Ok(id) => {
+            let (user, _) = state.db.find_user_by_id(id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "session expired"))?;
+            enter(state, user, ip, portal)
+        }
+        Err(e) => {
+            guard.fail(&policy, ip);
+            state.db.audit("passkey", "login_failed", ip)?;
+            Err(e)
+        }
+    }
 }
 
 /// Drop a session token, ignoring unknown ones.

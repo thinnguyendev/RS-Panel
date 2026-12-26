@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { flushSync } from 'react-dom';
 
 export interface Route { path: string; parts: string[]; query: URLSearchParams }
 
@@ -36,14 +35,11 @@ window.addEventListener('hashchange', async () => {
   }
   await prepare(next).catch(() => {});
   if (id !== ticket) return;
-  const samePage = next.path === route.path;
   const depth = next.parts.length - route.parts.length;
   const nested = next.parts[0] === route.parts[0];
   document.documentElement.dataset.nav = !nested || depth === 0 ? 'top' : depth > 0 ? 'forward' : 'back';
-  const apply = () => { route = next; flushSync(emit); };
-  if (samePage || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) apply();
-  // `ready` rejects when a newer navigation replaces this one.
-  else document.startViewTransition(apply).ready.catch(() => {});
+  route = next;
+  emit();
 });
 
 export const useRoute = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => route);

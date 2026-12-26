@@ -6,6 +6,7 @@
 //!
 //! The static web UI under `web/` is the browser-side view of the same system.
 
+pub mod accounts_api;
 pub mod api;
 pub mod cli;
 pub mod hosting_api;

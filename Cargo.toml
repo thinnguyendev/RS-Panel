@@ -1,6 +1,6 @@
 [package]
 name = "rspanel"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
 description = "RS Panel — lightweight Rust server control panel (Nginx/Caddy sites, SSL, Docker, databases, cron, firewall, FTP)"
 license = "MIT"
@@ -28,6 +28,7 @@ hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 hmac = "0.12"
 sha1 = "0.10"
+ring = "0.17"
 data-encoding = "2"
 base64 = "0.22"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }

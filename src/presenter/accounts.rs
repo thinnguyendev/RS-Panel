@@ -67,16 +67,21 @@ pub fn change_password(db: &Db, username: &str, current: &str, new: &str) -> Res
             "current password is incorrect",
         ));
     }
+    if current == new {
+        return Err(AppError::bad("choose a password you have not used here"));
+    }
     let hash = auth::hash_password(new)?;
-    db.update_password(user.id, &hash)
+    db.update_password(user.id, &hash)?;
+    db.edit_profile(user.id, |p| p.must_change = false)
 }
 
 /// Delete an account. Refuses to remove the last remaining account so the
 /// panel always keeps at least one way in.
 pub fn delete(db: &Db, username: &str) -> Res<()> {
     let (user, _) = find(db, username)?;
-    if db.user_count()? <= 1 {
-        return Err(AppError::bad("cannot delete the last account"));
+    let sub = db.account(user.id)?.is_some_and(|a| a.sub);
+    if !sub && db.admin_count()? <= 1 {
+        return Err(AppError::bad("cannot delete the last administrator"));
     }
     db.delete_user(user.id)
 }
