@@ -28,8 +28,9 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { path: '/mail', label: 'Mail', icon: 'mail', words: 'postfix sendmail queue alias' },
   ] },
   { label: 'Protect', items: [
-    { path: '/firewall', label: 'Firewall', icon: 'shield', words: 'ufw ports rules block fail2ban brute force ddos rate limit protection waf web application firewall bot crawler scraper env' },
-    { path: '/security', label: 'Security', icon: 'policy', words: 'ssh keys fail2ban ports cve vulnerabilities' },
+    { path: '/firewall', label: 'Firewall', icon: 'shield', words: 'ufw ports rules block fail2ban brute force ddos rate limit protection' },
+    { path: '/waf', label: 'WAF', icon: 'policy', words: 'web application firewall website protection bot crawler scraper env flood ddos rate limit ban traffic spike', hosting: true },
+    { path: '/security', label: 'Security', icon: 'key', words: 'ssh keys fail2ban ports cve vulnerabilities' },
     { path: '/alerts', label: 'Alerts', icon: 'notifications', words: 'thresholds webhook notifications' },
   ] },
   { label: 'Panel', items: [

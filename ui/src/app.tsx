@@ -33,6 +33,7 @@ const PAGES: Record<string, Loader> = {
   system: () => import('./pages/system'),
   mail: () => import('./pages/mail'),
   firewall: () => import('./pages/firewall'),
+  waf: () => import('./pages/waf'),
   security: () => import('./pages/security'),
   alerts: () => import('./pages/alerts'),
   accounts: () => import('./pages/accounts'),
