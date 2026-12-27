@@ -3,7 +3,6 @@ import { plural } from '../format';
 import { useQueryState } from '../router';
 import { Banner, Button, confirm, Empty, Facts, FormDialog, FormGrid, Load, openDialog, Panel, Search, Select, SettingRow, Status, Switch, Table, Tabs, Tag, TextArea, TextField, toast, useForm } from '../ui';
 import { startJob } from '../ui/shared';
-import WebsiteProtection from './website-protection';
 
 interface Rule { number: number; to: string; action: string; from: string; comment: string; log: boolean }
 interface State { available: boolean; active: boolean; rules: Rule[]; incoming: string; outgoing: string; logging: string; essentials: { port: number; label: string; open: boolean }[]; docker_ports: number[]; added: string[] }
@@ -185,7 +184,7 @@ function Protection() {
               {row('panel', 'rspanel-panel', 'This panel', 'Repeated failed sign-ins, also to sub account panels. Closes every port, not only the panel.')}
               {row('web', 'rspanel-web', 'Website scanners', 'Asking for .env, .git, backups of wp-config.php and similar files.', web)}
               {row('wordpress', 'rspanel-wordpress', 'WordPress sign-ins', 'Password guessing on wp-login.php and refused xmlrpc.php calls. Allows twice as many failures.', web)}
-              {row('waf', 'rspanel-waf', 'Website attacks', 'Whoever keeps being refused by the website protection for attacks, scans or your own rules. Crawlers are only turned away.', d.nginx ? undefined : 'Needs Nginx.')}
+              {row('waf', 'rspanel-waf', 'Website attacks', 'Whoever keeps being refused by the WAF for attacks, scans or your own lists loses access to the whole server. Crawlers are only turned away.', d.nginx ? undefined : 'Needs Nginx.')}
               {row('repeat', 'rspanel-repeat', 'Repeat offenders', 'Banned three times in a day by any jail: out for a week.')}
               <SettingRow title="When to ban" hint={`After ${plural(s.max_failures, 'failure')} in ${time(s.window_minutes)}, for ${time(s.ban_minutes)}${s.longer ? ', longer each time' : ''}.`}><Button onClick={() => { openDialog((close) => <Bans s={s} close={close} save={save} />); }}>Change</Button></SettingRow>
               <SettingRow title="Trusted addresses" hint={s.allow.length ? <span className="mono break">{s.allow.join(', ')}</span> : 'None. Private networks and Cloudflare are never banned.'}><Button onClick={() => { openDialog((close) => <Allow s={s} close={close} save={save} />); }}>Change</Button></SettingRow>
@@ -203,6 +202,6 @@ function Protection() {
   );
 }
 export default function Firewall() {
-  const [tab, setTab] = useQueryState<'rules' | 'websites' | 'protection'>('tab', 'rules');
-  return <><Tabs value={tab} onChange={setTab} items={[{ id: 'rules', label: 'Rules' }, { id: 'websites', label: 'Website protection' }, { id: 'protection', label: 'Attack protection' }]} />{tab === 'websites' ? <WebsiteProtection /> : tab === 'protection' ? <Protection /> : <Rules />}</>;
+  const [tab, setTab] = useQueryState<'rules' | 'protection'>('tab', 'rules');
+  return <><Tabs value={tab} onChange={setTab} items={[{ id: 'rules', label: 'Rules' }, { id: 'protection', label: 'Attack protection' }]} />{tab === 'protection' ? <Protection /> : <Rules />}</>;
 }

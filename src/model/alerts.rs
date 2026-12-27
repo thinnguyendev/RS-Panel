@@ -256,6 +256,9 @@ async fn evaluate(state: &State, cfg: &AlertSettings) -> Vec<Finding> {
         });
     }
 
+    // --- websites with unusual traffic ---
+    out.extend(crate::model::waf::traffic::alerts(state).into_iter().map(|(key, title, detail)| Finding { key, severity: "warning", title, detail }));
+
     // --- known vulnerabilities ---
     out.extend(crate::model::cve::alerts(state).into_iter().map(|(key, severity, title, detail)| Finding { key, severity, title, detail }));
 

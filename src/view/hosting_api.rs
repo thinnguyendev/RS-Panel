@@ -663,6 +663,37 @@ pub async fn waf_put(State(state): State<SharedState>, user: AuthUser, Json(req)
     Ok(Json(waf::view(&state).await?))
 }
 
+pub async fn waf_site_get(State(state): State<SharedState>, _user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(waf::view_site(&state, &name).await?))
+}
+
+pub async fn waf_site_put(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<waf::Site>) -> Res<Json<Value>> {
+    crate::model::hosting::get_site(&state, &name)?;
+    let text = serde_json::to_string(&req).unwrap_or_default();
+    waf::save_site(&state, &name, req).await?;
+    state.db.audit(&user.username, "website_protection", &format!("{name}: {text}"))?;
+    Ok(Json(waf::view_site(&state, &name).await?))
+}
+
+pub async fn waf_guard(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<waf::traffic::GuardReq>) -> Res<Json<Value>> {
+    crate::model::hosting::get_site(&state, &name)?;
+    waf::traffic::guard(&state, &name, &req)?;
+    state.db.audit(&user.username, "waf_guard", &format!("{name}: {:?}, {} min", req.kind, req.minutes))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn waf_ban(State(state): State<SharedState>, user: AuthUser, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: axum::http::HeaderMap, Json(req): Json<waf::traffic::BanReq>) -> Res<Json<Value>> {
+    waf::traffic::add_ban(&state, &req, caller(&state, &headers, addr))?;
+    state.db.audit(&user.username, "waf_ban", &format!("{} on {}, {} min", req.address, req.site, req.minutes))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn waf_unban(State(state): State<SharedState>, user: AuthUser, Json(req): Json<waf::traffic::BanReq>) -> Res<Json<Value>> {
+    waf::traffic::remove_ban(&state, &req)?;
+    state.db.audit(&user.username, "waf_unban", &format!("{} on {}", req.address, req.site))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// The two programs the firewall pages need.
 pub async fn protect_install(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
     let (title, pkgs) = match name.as_str() {
