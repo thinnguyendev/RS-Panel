@@ -4,8 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/thinnguyendev/RS-Panel/main/install.sh | sudo bash
 #
 # It asks a few questions, then downloads the release from GitHub, checks its
-# SHA-256, installs the web stack, sets up HTTPS, the firewall and Fail2Ban, and
-# creates your account. Run "install.sh --help" for unattended use, "update" and
+# SHA-256, installs what the panel needs and the apps you choose, sets up HTTPS,
+# the firewall and Fail2Ban, and creates your account. Run "install.sh --help" for unattended use, "update" and
 # "uninstall".
 #
 # Everything is inside functions and starts on the last line, so a download that
@@ -24,7 +24,7 @@ LOG=/var/log/rspanel-install.log
 # Answers; every one can be given on the command line.
 ACTION=install VERSION="" ARCHIVE="" YES=0 PURGE=0
 DOMAIN="" EMAIL="" PORT="" ENTRANCE="" ADMIN="" PASSWORD="${RSPANEL_PASSWORD:-}" TIMEZONE=""
-WITH_NGINX="" WITH_PHP="" WITH_DB="" WITH_DOCKER="" WITH_FIREWALL="" WITH_FAIL2BAN="" WITH_SWAP=""
+APPS="" WITH_NGINX="" WITH_APACHE="" WITH_PHP="" WITH_DB="" WITH_MYSQL="" WITH_POSTGRESQL="" WITH_REDIS="" WITH_DOCKER="" WITH_FIREWALL="" WITH_FAIL2BAN="" WITH_SWAP=""
 AAPANEL=0 TMP="" WARNINGS=()
 
 if [ -t 1 ]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B="" G="" Y="" R="" N=""; fi
@@ -58,11 +58,14 @@ Options for install:
       --password PASS  Its password, better given as RSPANEL_PASSWORD (default: random)
       --timezone ZONE  Time zone of the server, for example Asia/Ho_Chi_Minh
 
-  What to set up; each also exists as --no-...:
-      --nginx          Nginx, for websites and HTTPS              (default: yes)
-      --php            PHP-FPM with common extensions             (default: yes)
-      --database       MariaDB                                    (default: yes)
-      --docker         Docker Engine from docker.com              (default: no)
+  Apps. None is installed unless you choose it; all of them can be added later
+  in the panel under Software:
+      --apps LIST      For example nginx,php,mariadb. Known: nginx apache php
+                       mariadb mysql postgresql redis docker, or "none"
+      --nginx --apache --php --database (MariaDB) --mysql --postgresql --redis
+      --docker         The same, one by one. --domain needs and includes Nginx.
+
+  Protection; each also exists as --no-...:
       --firewall       UFW, open for SSH, websites and the panel  (default: yes)
       --fail2ban       Bans addresses that guess passwords        (default: yes)
       --swap           A swap file on servers with little memory  (default: if needed)
@@ -76,11 +79,11 @@ parse() {
       -h|--help) usage; exit 0 ;;
       -y|--yes) YES=1 ;;
       --purge) PURGE=1 ;;
-      --version|--archive|--domain|--email|--port|--entrance|--admin|--password|--timezone)
+      --version|--archive|--domain|--email|--port|--entrance|--admin|--password|--timezone|--apps)
         [ $# -ge 2 ] || die "$1 needs a value"
         local k=${1#--}; printf -v "${k^^}" '%s' "$2"; shift ;;
-      --nginx|--php|--docker|--firewall|--fail2ban|--swap) local k=${1#--}; printf -v "WITH_${k^^}" 1 ;;
-      --no-nginx|--no-php|--no-docker|--no-firewall|--no-fail2ban|--no-swap) local k=${1#--no-}; printf -v "WITH_${k^^}" 0 ;;
+      --nginx|--apache|--php|--mysql|--postgresql|--redis|--docker|--firewall|--fail2ban|--swap) local k=${1#--}; printf -v "WITH_${k^^}" 1 ;;
+      --no-nginx|--no-apache|--no-php|--no-mysql|--no-postgresql|--no-redis|--no-docker|--no-firewall|--no-fail2ban|--no-swap) local k=${1#--no-}; printf -v "WITH_${k^^}" 0 ;;
       --database) WITH_DB=1 ;;
       --no-database) WITH_DB=0 ;;
       *) die "unknown option: $1 (see --help)" ;;
@@ -107,6 +110,44 @@ yesno() { # VARIABLE QUESTION DEFAULT(1|0)
   case ${a,,} in y|yes) printf -v "$1" 1 ;; n|no) printf -v "$1" 0 ;; *) printf -v "$1" '%s' "$3" ;; esac
 }
 
+# Marks every app of a list, given as names or as numbers of the menu.
+CATALOGUE=(nginx apache php mariadb mysql postgresql redis docker)
+choose() {
+  local a; for a in ${1//,/ }; do
+    a=${a,,}
+    if [[ $a =~ ^[1-8]$ ]]; then a=${CATALOGUE[$((a - 1))]}; fi
+    case $a in
+      none) ;;
+      nginx|apache|php|mysql|postgresql|redis|docker) printf -v "WITH_${a^^}" 1 ;;
+      mariadb|database) WITH_DB=1 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+apps() {
+  [ -z "$APPS" ] || choose "$APPS" || die "unknown app in --apps $APPS (see --help)"
+  # Asked only when no app was named on the command line.
+  [ $YES = 0 ] && [ -z "$APPS$WITH_NGINX$WITH_APACHE$WITH_PHP$WITH_DB$WITH_MYSQL$WITH_POSTGRESQL$WITH_REDIS$WITH_DOCKER" ] || return 0
+  cat <<'MENU'
+    Apps to install now. The panel works without any of them, and each can be
+    added later under Software.
+      1  Nginx         websites and HTTPS (needed for the Websites page)
+      2  Apache        another web server
+      3  PHP           PHP-FPM with common extensions
+      4  MariaDB       database
+      5  MySQL         database (instead of MariaDB)
+      6  PostgreSQL    database
+      7  Redis         cache
+      8  Docker        containers, from docker.com
+MENU
+  local a=""
+  while :; do
+    read -rp "    Numbers, for example 1 3 4 (Enter = none): " a </dev/tty || true
+    choose "$a" && break
+    warn "Please use the numbers 1 to 8"
+  done
+}
+
 valid_domain() { [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$ ]]; }
 port_used() { ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
 port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1; }
@@ -124,20 +165,30 @@ questions() {
   step "What should this server do? Press Enter to accept a suggestion."
   if [ $AAPANEL = 1 ]; then
     info "aaPanel is installed: its Nginx, PHP and databases are used as they are."
-    WITH_NGINX=1 WITH_PHP=0 WITH_DB=0
+    WITH_NGINX=1 WITH_APACHE=0 WITH_PHP=0 WITH_DB=0 WITH_MYSQL=0
+    [ -z "$APPS" ] || choose "$APPS" || die "unknown app in --apps $APPS (see --help)"
+    WITH_APACHE=0 WITH_PHP=0 WITH_DB=0 WITH_MYSQL=0
   else
+    apps
+    # The panel's own domain is served by Nginx.
+    if [ -n "$DOMAIN" ] && [ -z "$WITH_NGINX" ]; then WITH_NGINX=1; info "Nginx is included, because the domain of the panel needs it."; fi
     local o; o=$(port_owner 80); [ -n "$o" ] || o=$(port_owner 443)
     if [ -n "$o" ] && [ "$o" != nginx ]; then
       warn "Ports 80 or 443 are used by $o, so Nginx is not installed. The panel answers on its own port."
       WITH_NGINX=0
     fi
-    yesno WITH_NGINX "Install Nginx for websites and HTTPS?" 1
-    if [ "$WITH_NGINX" = 1 ]; then yesno WITH_PHP "Install PHP?" 1; else WITH_PHP=0; fi
-    if have mariadbd || have mysqld; then WITH_DB=0; info "A database server is already installed."; fi
-    yesno WITH_DB "Install the MariaDB database server?" 1
+    if have mariadbd || have mysqld; then
+      [ "$WITH_DB$WITH_MYSQL" = "" ] || info "A database server is already installed."
+      WITH_DB=0 WITH_MYSQL=0
+    fi
+    [ "$WITH_DB$WITH_MYSQL" != 11 ] || die "MariaDB and MySQL cannot run together; choose one"
+    if [ "$WITH_MYSQL" = 1 ] && [ "$OS_ID" != ubuntu ]; then
+      warn "Debian has no MySQL of its own. Install it in the panel under Software, or use MariaDB."
+      WITH_MYSQL=0
+    fi
   fi
-  if have docker; then WITH_DOCKER=0; info "Docker is already installed."; fi
-  yesno WITH_DOCKER "Install Docker?" 0
+  if have docker; then [ "$WITH_DOCKER" != 1 ] || info "Docker is already installed."; WITH_DOCKER=0; fi
+  local w; for w in NGINX APACHE PHP DB MYSQL POSTGRESQL REDIS DOCKER; do w="WITH_$w"; [ -n "${!w}" ] || printf -v "$w" 0; done
   yesno WITH_FIREWALL "Turn on the firewall (SSH, websites and the panel stay open)?" 1
   yesno WITH_FAIL2BAN "Ban addresses that keep guessing passwords (Fail2Ban)?" 1
 
@@ -266,17 +317,21 @@ swap() {
 packages() {
   step "Installing packages (this can take a few minutes)"
   apt_get update
-  local p=(curl ca-certificates openssl tar gzip unzip zip cron iproute2 dnsutils)
+  local p=(curl ca-certificates openssl tar gzip unzip zip cron logrotate gnupg git iproute2 dnsutils)
   [ "$WITH_NGINX" = 1 ] && [ $AAPANEL = 0 ] && p+=(nginx)
   if [ "$WITH_PHP" = 1 ]; then
     p+=(php-fpm php-cli)
     local e; for e in mysql curl gd mbstring xml zip intl bcmath soap sqlite3; do p+=("php-$e"); done
   fi
   [ "$WITH_DB" = 1 ] && p+=(mariadb-server mariadb-client)
+  [ "$WITH_MYSQL" = 1 ] && p+=(mysql-server)
+  [ "$WITH_POSTGRESQL" = 1 ] && p+=(postgresql)
+  [ "$WITH_REDIS" = 1 ] && p+=(redis-server)
   [ "$WITH_FIREWALL" = 1 ] && p+=(ufw)
   [ "$WITH_FAIL2BAN" = 1 ] && p+=(fail2ban python3-systemd)
   info "${p[*]}"
   apt_get install -y --no-install-recommends "${p[@]}"
+  apache_server
   # Without a classic log file the distribution's own SSH jail stops Fail2Ban.
   if [ "$WITH_FAIL2BAN" = 1 ] && [ ! -e /var/log/auth.log ]; then
     printf '[sshd]\nbackend = systemd\n' > /etc/fail2ban/jail.d/rspanel-systemd.local
@@ -285,6 +340,26 @@ packages() {
   systemctl enable --now cron >>"$LOG" 2>&1 || true
   if [ "$WITH_DB" = 1 ] || [ -f /lib/systemd/system/mariadb.service ]; then systemctl enable --now mariadb >>"$LOG" 2>&1 || warn "MariaDB does not start; see journalctl -u mariadb"; fi
   [ -z "$TIMEZONE" ] || timedatectl set-timezone "$TIMEZONE"
+}
+
+# Apache takes port 80 only when Nginx does not.
+apache_server() {
+  [ "$WITH_APACHE" = 1 ] || return 0
+  local n=80 o
+  if ! have apache2; then
+    if [ "$WITH_NGINX" = 1 ]; then for n in 8081 8082 8083 8090 8091; do port_used $n || break; done; fi
+    apt_get install -y --no-install-recommends apache2
+  fi
+  o=$(port_owner 80)
+  if [ "$n" != 80 ]; then
+    sed -i "s/^Listen 80\$/Listen $n/" /etc/apache2/ports.conf
+    sed -i "s/<VirtualHost \*:80>/<VirtualHost *:$n>/" /etc/apache2/sites-available/000-default.conf
+    info "Apache listens on port $n, because Nginx has port 80"
+  elif [ -n "$o" ] && [ "$o" != apache2 ]; then
+    warn "Port 80 is used by $o, so Apache does not answer yet; change its port under Software"
+  fi
+  systemctl enable apache2 >>"$LOG" 2>&1 || true
+  systemctl restart apache2 >>"$LOG" 2>&1 || warn "Apache does not start; see journalctl -u apache2"
 }
 
 docker_engine() {
@@ -419,6 +494,12 @@ nginx_ready() {
   "$BIN" waf block >>"$LOG" 2>&1 || warn "Website protection could not be turned on"
 }
 
+# What the panel itself cannot do without, checked by the panel.
+core() {
+  step "Checking what the panel needs"
+  if "$BIN" setup $([ $AAPANEL = 0 ] || echo --keep-logs) >>"$LOG" 2>&1; then info "Everything is there"; else warn "Something the panel needs is missing; see Software in the panel ($LOG)"; fi
+}
+
 certificate() {
   [ "$WITH_NGINX" = 1 ] && [ $AAPANEL = 0 ] || return 0
   if [ ! -x /root/.acme.sh/acme.sh ]; then
@@ -450,7 +531,7 @@ firewall() {
   # The port of the connection this runs over, in case sshd is not the one that answers.
   if [ -n "${SSH_CONNECTION:-}" ]; then ufw allow "$(echo "$SSH_CONNECTION" | awk '{print $4}')/tcp" comment SSH >>"$LOG" 2>&1; SSH_OPEN=1; fi
   [ -n "${SSH_OPEN:-}" ] || ufw allow 22/tcp comment SSH >>"$LOG" 2>&1
-  if [ "$WITH_NGINX" = 1 ]; then ufw allow 80/tcp comment HTTP >>"$LOG" 2>&1; ufw allow 443/tcp comment HTTPS >>"$LOG" 2>&1; info "Websites (80, 443) are open"; fi
+  if [ "$WITH_NGINX$WITH_APACHE" != 00 ]; then ufw allow 80/tcp comment HTTP >>"$LOG" 2>&1; ufw allow 443/tcp comment HTTPS >>"$LOG" 2>&1; info "Websites (80, 443) are open"; fi
   ufw allow "$PORT/tcp" comment 'RS Panel' >>"$LOG" 2>&1; info "The panel ($PORT) is open"
   if ufw status | grep -q 'Status: active'; then return 0; fi
   # Whatever else already answers visitors keeps doing so only if it is known.
@@ -499,6 +580,7 @@ do_install() {
   fi
   firewall
   certificate
+  core
   if [ "$WITH_FAIL2BAN" = 1 ]; then
     step "Turning on protection against password guessing"
     "$BIN" protect on >>"$LOG" 2>&1 && info "Fail2Ban watches SSH and the panel" || warn "Fail2Ban could not be set up; see Firewall, Attack protection ($LOG)"
@@ -596,6 +678,12 @@ do_uninstall() {
   if [ $PURGE = 1 ] && [ -x "$BIN" ] && ! "$BIN" waf off >>"$LOG" 2>&1 && grep -rqs "# rspanel-waf" "$NGX" /www/server/panel/vhost/nginx; then
     die "Website protection could not be turned off, so nothing was deleted; see $LOG"
   fi
+  # Nor to the folder with answers for certificate checks.
+  if [ $PURGE = 1 ]; then
+    local d; for d in /www/server/panel/vhost/nginx "$(setting vhost_dir)"; do
+      [ ! -d "$d" ] || { grep -lsr ' # rspanel-acme$' "$d" || true; } | while read -r f; do sed -i '/ # rspanel-acme$/d' "$f"; done
+    done
+  fi
   rm -f "$UNIT" "$BIN"
   local j=/etc/fail2ban/jail.d/rspanel; [ ! -f $j.local ] || mv -f $j.local $j.off
   # Both are kept under names that Nginx and Fail2Ban do not read, for a later installation.
@@ -604,7 +692,7 @@ do_uninstall() {
   systemctl daemon-reload
   rm -f /www/server/panel/vhost/nginx/0.rspanel-panel.conf
   if [ $PURGE = 1 ]; then
-    rm -f /etc/nginx/conf.d/rspanel-sites.conf /etc/fail2ban/jail.d/rspanel.off /etc/fail2ban/filter.d/rspanel-*.conf /etc/sysctl.d/90-rspanel.conf
+    rm -f /etc/logrotate.d/rspanel /etc/systemd/journald.conf.d/rspanel.conf /etc/nginx/conf.d/rspanel-sites.conf /etc/fail2ban/jail.d/rspanel.off /etc/fail2ban/filter.d/rspanel-*.conf /etc/sysctl.d/90-rspanel.conf
     rm -rf "$DATA" /etc/rspanel
   fi
   if have nginx && nginx -t >/dev/null 2>&1; then systemctl reload nginx || true; fi

@@ -290,6 +290,7 @@ pub async fn ssl_overview(
     hosting_required(&state)?;
     let sites = hosting::list_sites(&state).await?;
     let acme = crate::model::ssl::acme_list(&state).await.unwrap_or_default();
+    let tries = crate::model::ssl::tries(&state);
     let entries: Vec<Value> = sites
         .iter()
         .map(|s| {
@@ -300,10 +301,11 @@ pub async fn ssl_overview(
                 "ssl_mode": s.ssl_mode,
                 "managed": s.managed,
                 "status": st,
+                "failed": tries.get(&s.name),
             })
         })
         .collect();
-    Ok(Json(json!({ "sites": entries, "acme": acme })))
+    Ok(Json(json!({ "sites": entries, "acme": acme, "acme_installed": std::path::Path::new(crate::model::tools::acme_bin(&state)).exists() })))
 }
 
 #[derive(Deserialize)]
@@ -362,6 +364,12 @@ pub async fn issue_cert(
         let _ = hosting::update_site(&state, &sname, site.clone()).await;
     }
     Ok(Json(json!({ "ok": true, "result": result, "status": hosting::site_status(&state, &site) })))
+}
+
+/// What a certificate check of this website would find.
+pub async fn ssl_test(State(state): State<SharedState>, _user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
+    let site = hosting::get_site(&state, &name)?;
+    Ok(Json(crate::model::ssl::test(&state, &site).await?))
 }
 
 pub async fn renew_certs(
@@ -692,20 +700,6 @@ pub async fn waf_unban(State(state): State<SharedState>, user: AuthUser, Json(re
     waf::traffic::remove_ban(&state, &req)?;
     state.db.audit(&user.username, "waf_unban", &format!("{} on {}", req.address, req.site))?;
     Ok(Json(json!({ "ok": true })))
-}
-
-/// The two programs the firewall pages need.
-pub async fn protect_install(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
-    let (title, pkgs) = match name.as_str() {
-        "ufw" => ("Install UFW", "ufw"),
-        "fail2ban" => ("Install Fail2Ban", "fail2ban python3-systemd"),
-        _ => return Err(AppError::new(StatusCode::NOT_FOUND, "unknown package")),
-    };
-    // Without a classic log file the stock SSH jail stops the whole service.
-    let after = if name == "fail2ban" { "[ -e /var/log/auth.log ] || { printf '[sshd]\nbackend = systemd\n' > /etc/fail2ban/jail.d/rspanel-systemd.local; systemctl restart fail2ban; }\nsystemctl is-active fail2ban\n" } else { "" };
-    let job = crate::model::jobs::start(&state, "software", title, &user.username, &format!("set -eu\nexport DEBIAN_FRONTEND=noninteractive\napt-get update\napt-get install -y {pkgs}\n{after}")).await?;
-    state.db.audit(&user.username, "software_install", pkgs)?;
-    Ok(Json(json!({ "job": job })))
 }
 
 pub async fn sites_traffic(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {

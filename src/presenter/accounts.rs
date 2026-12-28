@@ -108,25 +108,9 @@ pub fn totp_enable(db: &Db, username: &str, code: &str) -> Res<()> {
     db.set_totp(user.id, Some(secret), true)
 }
 
-pub fn totp_disable(db: &Db, username: &str, password: &str, code: &str) -> Res<()> {
-    let (user, hash) = find(db, username)?;
-    if !auth::verify_password(password, &hash) {
-        return Err(AppError::new(
-            StatusCode::UNAUTHORIZED,
-            "password is incorrect",
-        ));
-    }
-    let Some(secret) = user.totp_secret.as_deref() else {
-        return Err(AppError::bad("TOTP is not configured"));
-    };
-    if !auth::verify_totp(secret, code) {
-        return Err(AppError::bad("invalid TOTP code"));
-    }
-    db.set_totp(user.id, None, false)
-}
-
 /// Emergency disable (CLI): no password or code required.
-pub fn force_disable_totp(db: &Db, username: &str) -> Res<()> {
+pub fn force_disable_second(db: &Db, username: &str) -> Res<()> {
     let (user, _) = find(db, username)?;
-    db.set_totp(user.id, None, false)
+    db.set_totp(user.id, None, false)?;
+    db.set_second(user.id, &Default::default())
 }

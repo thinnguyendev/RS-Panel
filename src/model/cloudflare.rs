@@ -67,6 +67,9 @@ pub fn load_token(state: &State) -> Option<String> {
 }
 
 pub fn clear_token(state: &State) -> Res<()> {
+    if let Some(t) = load_token(state) {
+        crate::model::ssl::forget_token(state, &t);
+    }
     let path = token_file(state);
     if path.exists() {
         std::fs::remove_file(&path)?;
@@ -182,6 +185,15 @@ pub async fn zones(state: &State) -> Res<Value> {
 fn zone_of<'a>(zones: &'a [Value], domain: &str) -> Option<&'a Value> {
     let inside = |z: &str| !z.is_empty() && (domain == z || domain.strip_suffix(z).is_some_and(|d| d.ends_with('.')));
     zones.iter().filter(|z| z["name"].as_str().is_some_and(inside)).max_by_key(|z| z["name"].as_str().map_or(0, str::len))
+}
+
+/// The token and the number of the zone that holds all of these names.
+pub async fn zone_for(state: &State, names: &[String]) -> Option<(String, String)> {
+    let token = load_token(state)?;
+    let all = zones(state).await.ok()?.as_array().cloned()?;
+    let mut ids: Vec<&str> = names.iter().map(|n| zone_of(&all, n.trim_start_matches("*.")).and_then(|z| z["id"].as_str())).collect::<Option<_>>()?;
+    ids.dedup();
+    match ids[..] { [one] => Some((token, one.to_string())), _ => None }
 }
 
 /// Public IPv4 address of this server: from the configuration, from its own

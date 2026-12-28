@@ -201,6 +201,12 @@ fn vhost(domain: &str, cert: &Path, acme: &Path, target: &str) -> String {
     )
 }
 
+/// Every domain that leads to the panel or to a sub account.
+pub fn domains(state: &State) -> Vec<String> {
+    let subs = state.db.accounts().unwrap_or_default().into_iter().map(|a| a.profile.domain);
+    subs.chain([panel_domain(state)]).filter(|d| !d.is_empty()).collect()
+}
+
 /// Set (or with an empty name remove) the domain of the panel (`None`) or of
 /// a sub account. The address works at once with a temporary certificate.
 pub async fn set_domain(state: &State, id: Option<i64>, domain: &str) -> Res<Value> {
@@ -244,7 +250,7 @@ pub async fn set_domain(state: &State, id: Option<i64>, domain: &str) -> Res<Val
     hosting::write_content_checked(state, &file, &vhost(&domain, &cert, &pages::acme_root(state), &target)).await?;
     hosting::nginx_reload(state).await?;
     save(&domain)?;
-    let issued = ssl::obtain(state, &domain, &[], &pages::acme_root(state).to_string_lossy()).await;
+    let issued = ssl::obtain(state, &domain, &[]).await;
     if id.is_some() {
         let _ = sync(state).await;
     }

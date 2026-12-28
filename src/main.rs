@@ -77,6 +77,19 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
         tokio::spawn(async move { model::waf::run(s).await });
     }
 
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::analytics::run(s).await });
+    }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::upkeep::run(s).await });
+    }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::ssl::run(s).await });
+    }
+
     model::pages::write_all(&state).ok();
     {
         let s = state.clone();
@@ -148,6 +161,12 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/auth/totp/setup", post(view::api::totp_setup))
         .route("/auth/totp/enable", post(view::api::totp_enable))
         .route("/auth/totp/disable", post(view::api::totp_disable))
+        .route("/auth/second", get(view::api::second_get))
+        .route("/auth/second/send", post(view::api::second_send))
+        .route("/auth/email/setup", post(view::api::email_setup))
+        .route("/auth/email/enable", post(view::api::email_enable))
+        .route("/auth/email/disable", post(view::api::email_disable))
+        .route("/auth/recovery", post(view::api::recovery_new))
         .route("/auth/passkeys", get(view::accounts_api::passkeys_list).post(view::accounts_api::passkey_add))
         .route("/auth/passkeys/start", post(view::accounts_api::passkey_start))
         .route("/auth/passkeys/{id}", axum::routing::delete(view::accounts_api::passkey_delete))
@@ -193,6 +212,7 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/sites/{name}/state", axum::routing::put(view::hosting_api::site_set_state))
         .route("/sites/{name}/aliases", axum::routing::put(view::hosting_api::site_set_aliases))
         .route("/sites/{name}/ssl/issue", post(view::hosting_api::issue_cert))
+        .route("/sites/{name}/ssl/test", post(view::hosting_api::ssl_test))
         .route("/sites/{name}/ssl/cert", post(view::hosting_api::upload_cert))
         .route("/nginx/status", get(view::hosting_api::nginx_status))
         .route("/ssl", get(view::hosting_api::ssl_overview))
@@ -231,7 +251,6 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/waf/sites/{name}", get(view::hosting_api::waf_site_get).put(view::hosting_api::waf_site_put))
         .route("/waf/sites/{name}/guard", post(view::hosting_api::waf_guard))
         .route("/waf/bans", post(view::hosting_api::waf_ban).delete(view::hosting_api::waf_unban))
-        .route("/shield/install/{name}", post(view::hosting_api::protect_install))
         .route("/cve", get(view::system_api::cve_get).put(view::system_api::cve_put))
         .route("/cve/scan", post(view::system_api::cve_scan))
         .route("/ftp", get(view::hosting_api::list_ftp).post(view::hosting_api::create_ftp))
@@ -294,7 +313,16 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/alerts", get(view::plugins_api::alerts_state).put(view::plugins_api::alerts_save))
         .route("/alerts/history", get(view::plugins_api::alerts_history))
         .route("/alerts/run", post(view::plugins_api::alerts_run))
-        .route("/alerts/test", post(view::plugins_api::alerts_test))
+        .route("/channels", get(view::plugins_api::channels_get).post(view::plugins_api::channel_save))
+        .route("/channels/chats", post(view::plugins_api::telegram_chats))
+        .route("/channels/{id}", axum::routing::delete(view::plugins_api::channel_delete))
+        .route("/channels/{id}/test", post(view::plugins_api::channel_test))
+        .route("/mailer", axum::routing::put(view::plugins_api::mailer_save))
+        .route("/mailer/test", post(view::plugins_api::mailer_test))
+        .route("/software/setup", post(view::software_api::setup))
+        .route("/upkeep", get(view::software_api::upkeep_get).put(view::software_api::upkeep_put))
+        .route("/upkeep/rotate", post(view::software_api::upkeep_rotate))
+        .route("/upkeep/core", post(view::software_api::upkeep_core))
         .route("/alerts/read", post(view::plugins_api::alerts_read))
         .route("/alerts/{key}/resolve", post(view::plugins_api::alerts_resolve))
         // entrance management from the web UI
@@ -495,6 +523,12 @@ fn member_routes(state: &crate::model::config::State) -> Router {
         .route("/auth/totp/setup", post(api::totp_setup))
         .route("/auth/totp/enable", post(api::totp_enable))
         .route("/auth/totp/disable", post(api::totp_disable))
+        .route("/auth/second", get(api::second_get))
+        .route("/auth/second/send", post(api::second_send))
+        .route("/auth/email/setup", post(api::email_setup))
+        .route("/auth/email/enable", post(api::email_enable))
+        .route("/auth/email/disable", post(api::email_disable))
+        .route("/auth/recovery", post(api::recovery_new))
         .route("/auth/passkeys", get(a::passkeys_list).post(a::passkey_add))
         .route("/auth/passkeys/start", post(a::passkey_start))
         .route("/auth/passkeys/{id}", delete(a::passkey_delete))
@@ -510,6 +544,7 @@ fn member_routes(state: &crate::model::config::State) -> Router {
         .route("/sites/{name}/state", put(a::my_site_state))
         .route("/sites/{name}/aliases", put(a::my_site_aliases))
         .route("/sites/{name}/ssl/issue", post(h::issue_cert))
+        .route("/sites/{name}/ssl/test", post(h::ssl_test))
         .route("/sites/{name}/ssl/cert", post(h::upload_cert))
         .route("/sites/{name}/traffic", get(s::site_traffic))
         .route("/sites/{name}/backup", post(s::site_backup))

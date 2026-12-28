@@ -1,6 +1,7 @@
 import { DEL, enc, POST, PUT, useApi } from '../api';
 import { fmtBytes, fmtShort, plural } from '../format';
 import { Button, confirm, Empty, Facts, FormDialog, Load, LogView, openDialog, Panel, Status, Table, TextField, toast, useForm } from '../ui';
+import { NeedsApp } from '../ui/apps';
 
 function Alias({ a, close, done }: { a?: any; close: () => void; done: () => Promise<void> }) {
   const f = useForm({ name: a?.name ?? '', targets: (a?.targets ?? []).join(', ') });
@@ -20,7 +21,7 @@ export default function Mail() {
   const aliases = useApi('mail/aliases');
   const hosts = useApi('mail/hostnames');
   return (
-    <Load q={st}>{(s: any) => !s.installed ? <Empty icon="mail" title="No mail server installed">Install Postfix or Sendmail to deliver mail from this server.</Empty> : (
+    <Load q={st}>{(s: any) => !s.installed ? <NeedsApp id="mail" name="Postfix" icon="mail" title="No mail server installed">Delivers mail from this server and its websites. For alerts and sign-in codes alone, an SMTP account under Alerts is enough.</NeedsApp> : (
       <>
         <Panel title={<span className="row">{s.mta}<Status tone={s.active ? 'ok' : 'bad'}>{s.active ? 'Running' : 'Stopped'}</Status></span>} actions={<>
           <Button icon="send" onClick={() => { openDialog((close) => <TestMail close={close} />); }}>Send test</Button>

@@ -5,6 +5,7 @@ import { fmtAgo, fmtBytes, fmtTime, plural } from '../format';
 import { useQueryState } from '../router';
 import { DrivePanel, folderExample, openDriveSetup, type Drive } from './drive';
 import { Banner, Button, confirm, Empty, FormDialog, FormGrid, Load, openDialog, Panel, Search, Segmented, Select, Status, Switch, Table, Tag, TextField, toast, Two, useForm } from '../ui';
+import { InstallButton } from '../ui/apps';
 
 interface Plan { id: string; kind: string; target: string; frequency: string; hour: number; minute: number; weekday: number; monthday: number; keep: number; enabled: boolean; remote: string; per_day: number; drive: boolean; folder: string; keep_remote: number; remote_only: boolean; owner: number; next_run: number | null; last_run: number | null; last_status: string; last_message: string }
 const KINDS: Record<string, string> = { site: 'Website files', mysql: 'MySQL database', postgres: 'PostgreSQL database', panel: 'Panel settings' };
@@ -44,8 +45,9 @@ function PlanForm({ p, rclone, tz, drive, close, done }: { p?: Plan; drive: Driv
         <p className="muted small wide">You can use {'{host} {type} {name} {date} {time} {year} {month} {day}'}. A slash starts a subfolder.</p>
         <TextField label="Copies to keep in Drive" type="number" min={1} max={1000} required hint="Older ones made by this schedule are deleted for good." {...f.bind('keep_remote')} />
       </FormGrid>}
-      {!isMember() && <FormGrid><TextField label="Off-site copy (optional)" mono wide placeholder={rclone.remotes[0] ? `${rclone.remotes[0]}backups` : 'remote:folder'} disabled={!rclone.installed} hint={rclone.installed ? 'An rclone destination, for example r2:my-bucket/server. Off-site copies are never deleted.' : 'Install and configure rclone on the server to send copies to S3, R2 and others.'} {...f.bind('remote')} />
+      {!isMember() && <FormGrid><TextField label="Off-site copy (optional)" mono wide placeholder={rclone.remotes[0] ? `${rclone.remotes[0]}backups` : 'remote:folder'} disabled={!rclone.installed} hint={rclone.installed ? 'An rclone destination, for example r2:my-bucket/server. Off-site copies are never deleted.' : 'Needs rclone, which copies to S3, R2, SFTP and others.'} {...f.bind('remote')} />
       </FormGrid>}
+      {!isMember() && !rclone.installed && <div><InstallButton id="rclone">Install rclone</InstallButton></div>}
       {away && <Switch label="Delete the local file after it was copied" {...f.check('remote_only')} />}
       {!(away && f.v.remote_only) && <FormGrid><TextField label="Copies to keep on this server" type="number" min={1} max={isMember() ? 30 : 365} required hint="Older local copies are deleted." {...f.bind('keep')} /></FormGrid>}
       <Switch label="Active" {...f.check('enabled')} />

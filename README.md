@@ -14,8 +14,8 @@ config file, one systemd unit, and a secret entrance that only you know.
 
 | Area | What RS Panel gives you |
 |---|---|
-| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. Traffic per site from its access log (requests, visitors, bandwidth, errors, top pages, addresses and referrers over 24 h, 7 or 30 days), and file backup and restore. The list shows requests of the last 24 hours, opens each folder in the file manager, and a new site can create its missing Cloudflare DNS records. |
-| **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh over HTTP-01, issues new ones, uploads custom PEMs, and shows every acme.sh registration. |
+| **Websites** | Lists your existing Nginx vhosts (imported custom rules are never overwritten), creates and manages new static, PHP and reverse-proxy sites, validates every change with `nginx -t` and rolls back if Nginx rejects it. Per-site settings page (`#/site/<domain>`) with **availability** (Active / Maintenance mode with a custom 503 page and `Retry-After` / Suspended), hostname editing, read-only Nginx config viewer, logs, and deletion. Works for imported sites too: pausing swaps in a state vhost while the original is kept in `.rspanel-orig` and restored exactly on reactivation; deleting backs the vhost up under `<data_dir>/vhost-backups/`. Access/error log viewer. Traffic per site from its access log (requests, visitors, bandwidth, errors, top pages, addresses and referrers) for today, yesterday, 7 or 30 days, a month, a year or any dates you choose; totals are kept for 400 days, also after the logs are gone, and file backup and restore. The list shows requests of the last 24 hours, opens each folder in the file manager, and a new site can create its missing Cloudflare DNS records. |
+| **SSL certificates** | Lists site certificates with live expiry, issuer and SANs, renews existing sites with acme.sh, issues new ones, uploads custom PEMs, and shows every acme.sh registration. Certificate checks are answered before any redirect, password or proxied program of a website. **Check** tells what Let's Encrypt would meet; where something in front of the server is in the way, the check uses a DNS record through your connected Cloudflare account. Overdue renewals are tried again on their own. |
 | **Services** | Start, stop, restart or reload systemd units, toggle start-at-boot, filter by category, and read the journal — for Nginx, PHP-FPM, MariaDB, PostgreSQL, Pure-FTPd, Docker, Fail2Ban, Redis, SSH, cron and RSPanel. |
 | **Databases** | MariaDB/MySQL and PostgreSQL database lists with sizes, create database + user, drop, and SQL backups. Credentials stay in the server config and are never returned by the API. Table sizes, restore from a dump (the current data is dumped first), dump upload, and database users: list, change password, delete. |
 | **Cron** | Read the root crontab, add validated jobs (5-field schedule, single-line command), delete jobs. Jobs created here carry an `# RSPanel` marker. Edit, pause and resume jobs, or run one now and watch its output. |
@@ -28,7 +28,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Mail** | Local MTA (sendmail/postfix) status, start/stop/reload, queue view and flush, local aliases and hostnames (edited through a privileged helper because `/etc` is read-only for the panel service), mail log tail and a test-send form. |
 | **DNS** | Record lookup for A/AAAA/CNAME/MX/NS/TXT/SOA/PTR/SRV/CAA against any resolver, propagation across Cloudflare/Google/Quad9/OpenDNS, per-site DNS health (A/AAAA/MX/NS/SPF/DMARC), `/etc/hosts` editing and resolver config view. |
 | **Cloudflare** | Standalone page: save an API token (verified before saving, stored 0600 outside SQLite/backups, only a 4-char hint is shown), pick a zone, create/edit/delete DNS records (A/AAAA/CNAME/TXT/MX/NS/CAA/SRV/PTR, proxied toggle, priority, TTL, comments) and point managed sites at this server's public IP. |
-| **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and optional webhook/email notification with a test button. Open alerts surface on the dashboard. |
+| **Alerts** | Threshold rules (disk, memory, load, certificate expiry, SSH brute-force, stopped services, firewall off) checked every 30–3600s, deduplicated into a history with resolve, and sent to any number of **channels**: Telegram, Discord, Slack, Lark/Feishu, Microsoft Teams, Google Chat, Mattermost/Rocket.Chat, ntfy, Gotify, Pushover, webhook and email (the server's mail or your own SMTP account), each for all or only critical alerts, and for sign-ins to the panel. Open alerts surface on the dashboard. |
 | **Accounts & backups** | Schedule daily, weekly or monthly backups of website files, databases and the panel, up to 24 times a day, keep a set number of copies, and send them to **Google Drive** (your own Google app, folder names from a template, separate retention, optionally without a local copy) or off-site with rclone; a failed run raises an alert. Add/rename/delete panel accounts, reset another account's password (signs it out), and snapshot the panel (SQLite DB via `VACUUM INTO`, metadata, optional config) into downloadable `.tar.gz` archives, and restore a panel backup with SQLite's online backup API (a safety copy of the live DB is kept first). |
 | **Sub accounts** | Accounts for people who should manage only their own websites, files, databases, FTP logins, containers and backups. 17 permissions, limits, their own port (which serves nothing of the administrators' panel) and an optional domain with certificate. Administrators hand websites, databases, Compose apps, containers and FTP logins to an account and back. Whether administrators can see into an account is chosen when it is created and cannot be changed later. Suspending an account pauses its websites and FTP logins. |
 | **Visitor pages** | Pages for 403, 404, 500, 502, 503, 504, maintenance, suspended sites, new sites and unknown domains, with an editor and preview. |
@@ -42,7 +42,7 @@ config file, one systemd unit, and a secret entrance that only you know.
 | **Node.js** | Versions per login account through nvm: install, choose the default, remove. |
 | **System components** | Pure-FTPd, OpenSSH, Fail2Ban, UFW and the panel itself: state, config test and an editor that rolls back on failure. |
 | **Security** | Live posture overview (firewall, SSH hardening, Fail2Ban, public database listeners, TLS 1.0/1.1 vhosts), listening ports with owning processes, established connections, SSH failures/accepted logins, UFW block/allow events, site access-log top sources/paths and local login accounts. Authorized SSH keys per account (add, remove), and manual Fail2Ban ban and unban. |
-| **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, TOTP 2FA, **passkeys**, an optional domain for the panel, a switch for **full or limited root access** (file manager, terminal, service sandbox), session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, audit log. **Sign-in protection** (Settings): how many failed sign-ins block an address and for how long, a request limit, a list of blocked addresses with unblock, and an optional captcha: a picture made by the panel, Google reCAPTCHA v2 or hCaptcha. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
+| **Panel security** | Entrance path rotation from Settings/CLI (config + Nginx vhost rewritten together and validated), secret entrance path (every other URL is 404, enforced by both Nginx and the Rust process), Argon2id hashes, two-step sign-in with an authenticator app (QR and key) or codes by email, one-time recovery codes, **passkeys**, an optional domain for the panel, a switch for **full or limited root access** (file manager, terminal, service sandbox), session cookies scoped to the entrance with HttpOnly + SameSite, Origin checks, audit log. **Sign-in protection** (Settings): how many failed sign-ins block an address and for how long, a request limit, a list of blocked addresses with unblock, and an optional captcha: a picture made by the panel, Google reCAPTCHA v2 or hCaptcha. Strict CSP (`script-src 'self'`), X-Frame-Options DENY, nosniff, no-referrer, Permissions-Policy and COOP. |
 
 The backend is a single static binary (~8 MB release, no Python/Node runtime).
 The frontend is a React app that is built ahead of time: `web/` holds the
@@ -145,8 +145,10 @@ The script asks what the server should do and shows the address and account at
 the end. It
 
 1. checks the system, downloads the release from GitHub and verifies its SHA-256;
-2. installs Nginx, PHP-FPM, MariaDB and acme.sh, and Docker if you want it (each
-   can be left out; on a server with aaPanel its stack is used instead);
+2. installs what the panel itself needs, and only the apps you pick from a list:
+   Nginx, Apache, PHP, MariaDB, MySQL, PostgreSQL, Redis, Docker. None is
+   selected for you, and all can be added later under **Software** (on a server
+   with aaPanel its stack is used instead);
 3. writes the configuration with a random secret entrance, and an HTTPS address
    for the panel: your domain with a Let's Encrypt certificate, or the IP
    address with a certificate of its own;
@@ -156,13 +158,16 @@ the end. It
 ```bash
 # without questions
 curl -fsSL https://raw.githubusercontent.com/thinnguyendev/RS-Panel/main/install.sh \
-  | sudo RSPANEL_PASSWORD='a long password' bash -s -- --yes --domain panel.example.com --email you@example.com
+  | sudo RSPANEL_PASSWORD='a long password' bash -s -- --yes --apps nginx,php,mariadb --domain panel.example.com --email you@example.com
 
 sudo bash install.sh update              # newest release; returns to the old one if it does not start
 sudo bash install.sh uninstall           # keeps settings, websites and databases
 sudo bash install.sh uninstall --purge   # also removes the panel's settings and backups
 sudo bash install.sh --help              # every option
 ```
+
+Since 0.10.0 `--yes` installs no apps unless they are named with `--apps` or an
+option such as `--php`; `--domain` includes Nginx.
 
 The output of the commands is kept in `/var/log/rspanel-install.log`, the
 version replaced by an update in `/var/backups`.
@@ -247,7 +252,8 @@ rspanel password [USER]           # change a password (prompts twice, hidden)
 rspanel user list                 # list accounts
 rspanel user create NAME          # create an extra account
 rspanel user rename OLD NEW       # rename an account
-rspanel totp disable [USER]       # emergency 2FA recovery
+rspanel totp disable [USER]       # emergency: two-step sign-in off, app and email
+rspanel setup                     # install what the panel itself needs, look after logs
 rspanel captcha show|off          # captcha recovery, works on a running panel
 rspanel protect on|off            # Fail2Ban for SSH, the panel and repeat offenders
 rspanel waf block|watch|off       # WAF for every website, also new ones
@@ -294,7 +300,7 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 `<entrance>/api/my`, which mirror the ones below as far as their permissions go
 (`member_routes` in `src/main.rs`, `access::needs`).
 
-- Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`
+- Auth: `POST /api/auth/bootstrap|login|logout`, `GET /api/auth/me`, `POST /api/auth/password`, `POST /api/auth/totp/setup|enable|disable`, `GET /api/auth/second`, `POST /api/auth/second/send`, `POST /api/auth/email/setup|enable|disable`, `POST /api/auth/recovery`
 - Sign-in protection: `GET /api/auth/captcha` (public), `GET|PUT /api/signin-protection`, `DELETE /api/signin-protection/block`
 - Passkeys: `POST /api/auth/passkey/start`, `POST /api/auth/passkey` (public), `GET|POST /api/auth/passkeys`, `POST /api/auth/passkeys/start`, `DELETE /api/auth/passkeys/{id}`
 - Sub accounts: `POST /api/users` (`sub`, `private`, `perms`, `limits`, `port`), `PUT /api/users/{name}/{access,domain}`, `POST /api/users/{name}/suspend`, `DELETE /api/users/{name}?purge=`, `GET /api/resources`, `POST /api/transfer`
@@ -309,19 +315,21 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
 - Cron: `GET|POST /api/cron`, `DELETE /api/cron?line=...`
 - Firewall: `GET /api/firewall`, `POST /api/firewall/rules`, `DELETE /api/firewall/rules/{n}` (body: the rule as shown), `POST /api/firewall/{toggle,block}`, `PUT /api/firewall/policy`
 - WAF: `GET|PUT /api/waf`, `GET|PUT /api/waf/sites/{name}`, `POST /api/waf/sites/{name}/guard`, `POST|DELETE /api/waf/bans`
-- Attack protection: `GET|PUT /api/shield`, `POST /api/shield/install/{ufw,fail2ban}`; vulnerabilities: `GET|PUT /api/cve`, `POST /api/cve/scan`
+- Attack protection: `GET|PUT /api/shield`; vulnerabilities: `GET|PUT /api/cve`, `POST /api/cve/scan`
 - Requests of every website: `GET /api/sites-traffic`; downloads to the server: `GET|POST /api/files/fetch`, `DELETE /api/files/fetch/{id}`
 - FTP: `GET|POST /api/ftp`, `POST /api/ftp/{login}/password`, `DELETE /api/ftp/{login}`
 - Docker / apps / files / monitoring / domains (Caddy): see `src/main.rs`
 - WebSockets: `ws://host<entrance>/ws/metrics`, `ws://host<entrance>/ws/terminal`
 - Mail: `GET /api/mail`, `GET /api/mail/queue`, `GET|PUT /api/mail/aliases`, `DELETE /api/mail/aliases/{name}`, `GET|POST /api/mail/hostnames`, `DELETE /api/mail/hostnames/{name}`, `POST /api/mail/{flush,toggle,reload,test}`
 - DNS: `GET /api/dns/lookup?name=&type=&server=`, `GET /api/dns/propagate`, `GET|POST /api/dns/hosts`, `GET /api/dns/sites`
-- Alerts: `GET|PUT /api/alerts`, `GET /api/alerts/history`, `POST /api/alerts/{run,test}`, `POST /api/alerts/{key}/resolve`
+- Alerts: `GET|PUT /api/alerts`, `GET /api/alerts/history`, `POST /api/alerts/run`, `POST /api/alerts/{key}/resolve`
 - Accounts & backups: `GET|POST /api/users`, `PUT|DELETE /api/users/{name}`, `POST /api/users/{name}/password`, `GET|POST /api/backups`, `GET|DELETE /api/backups/{name}` (plus `POST /api/backups/{name}/restore`), `GET /api/entrance`, `POST /api/entrance/rotate`, `POST /api/files/archive`, `POST /api/files/extract`
 - System: `GET|PUT /api/host`, `PUT /api/host/swap`, `POST /api/host/power`, `GET|POST /api/host/updates`, `POST /api/host/updates/refresh`, `PUT /api/host/updates/auto`, `GET /api/host/disk-usage`, `GET|POST /api/host/cleanup`, `GET /api/processes`, `POST /api/processes/{pid}/signal`
 - Jobs & logs: `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/logs/sources`, `GET /api/logs`
 - Scheduled backups & restore: `GET|PUT /api/backup-plans`, `DELETE /api/backup-plans/{id}`, `POST /api/backup-plans/{id}/run`, `POST /api/backup-upload`, `POST /api/sites/{name}/{backup,restore}`, `POST /api/db/{engine}/{name}/restore`
-- More: `GET /api/sites/{name}/traffic`, `GET /api/db/{engine}/{name}/tables`, `PUT|DELETE /api/db-users/{engine}`, `PUT /api/cron`, `POST /api/cron/{toggle,run}`, `GET /api/docker/resources`, `DELETE /api/docker/resources/{kind}/{name}`, `POST /api/docker/{pull,prune/{kind}}`, `GET|POST|DELETE /api/security/ssh-keys`, `POST /api/security/fail2ban/{jail}`
+- Channels: `GET|POST /api/channels`, `DELETE /api/channels/{id}`, `POST /api/channels/{id}/test`, `PUT /api/mailer`, `POST /api/mailer/test`
+- Install and upkeep: `POST /api/software/setup`, `GET|PUT /api/upkeep`, `POST /api/upkeep/{core,rotate}`; certificate check: `POST /api/sites/{name}/ssl/test`
+- More: `GET /api/sites/{name}/traffic?range=&from=&to=`, `GET /api/db/{engine}/{name}/tables`, `PUT|DELETE /api/db-users/{engine}`, `PUT /api/cron`, `POST /api/cron/{toggle,run}`, `GET /api/docker/resources`, `DELETE /api/docker/resources/{kind}/{name}`, `POST /api/docker/{pull,prune/{kind}}`, `GET|POST|DELETE /api/security/ssh-keys`, `POST /api/security/fail2ban/{jail}`
 - Software manager: `GET /api/software`, `POST /api/software/{id}` (`action`: `install`, `update`, `version`, `release`, `remove`), `GET /api/software/{id}/versions`, `GET|PUT /api/software/{id}/settings`, `GET|PUT /api/software/{id}/config?file=`, `POST /api/software/{id}/service/{action}`, `GET /api/php-versions`
 - Node.js: `GET|POST /api/node`; WordPress: `GET|POST /api/wordpress`, `POST /api/wordpress/{site}/version`, `GET|PUT /api/wordpress/{site}/settings`
 - Alert read marks (per user): `POST /api/alerts/read`
@@ -340,7 +348,8 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   shares one address.
 - After 40 failed sign-ins in 10 minutes from any addresses, everyone gets a
   captcha until it is quiet again. Failures are written to `<data_dir>/signin.log`
-  for Fail2Ban. A code from the authenticator app works once.
+  for Fail2Ban. A code from the authenticator app works once. Codes by email
+  work once, for 10 minutes and 5 tries; recovery codes are stored as hashes.
 - Downloads from a URL reach public addresses only; private networks and the
   server itself are refused, also after redirects.
 - The vulnerability check sends names and versions of software to OSV.dev and the
@@ -453,7 +462,12 @@ src/
     passkey.rs         WebAuthn registration and sign-in
     rootmode.rs        full or limited root access
     logs.rs            journal and /var/log reader
-    traffic.rs         per-site access log statistics
+    traffic.rs         access log lines, last 24 hours of every website
+    analytics.rs       totals per website, hour and day, for any period
+    notify.rs          outgoing mail and notification channels
+    second.rs          codes by email and recovery codes
+    tools.rs           Fail2Ban, UFW, Postfix, rclone, acme.sh; several installs at once
+    upkeep.rs          what the panel needs, care of logs
     sshkeys.rs         authorized_keys per account
     terminal.rs        PTY WebSocket + metrics WebSocket
   presenter/         use-cases shared by every interface

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::model::config::State as SharedState;
 use crate::model::err::{AppError, Res};
-use crate::model::{backup, cron, databases, docker, gdrive, host, jobs, logs, schedule, security, sshkeys, traffic};
+use crate::model::{backup, cron, databases, docker, gdrive, host, jobs, logs, schedule, security, sshkeys};
 use crate::view::http::{client_ip, AuthUser};
 
 type J = Res<Json<Value>>;
@@ -404,13 +404,8 @@ pub async fn fail2ban_set(
 
 // ---------------- traffic ----------------
 
-#[derive(Deserialize)]
-pub struct TrafficQuery {
-    pub hours: Option<i64>,
-}
-
-pub async fn site_traffic(State(st): State<SharedState>, _u: AuthUser, Path(name): Path<String>, Query(q): Query<TrafficQuery>) -> J {
-    Ok(Json(traffic::site(&st, &name, q.hours.unwrap_or(24)).await?))
+pub async fn site_traffic(State(st): State<SharedState>, _u: AuthUser, Path(name): Path<String>, Query(q): Query<crate::model::analytics::Range>) -> J {
+    Ok(Json(crate::model::analytics::report(&st, &name, &q).await?))
 }
 
 // ---------------- Google Drive ----------------

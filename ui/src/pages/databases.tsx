@@ -2,6 +2,7 @@ import { can, DEL, enc, isMember, POST, PUT, useApi } from '../api';
 import { fmtAgo, fmtBytes, fmtNum, plural } from '../format';
 import { useQueryState } from '../router';
 import { Banner, Button, confirm, CopyButton, Dialog, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Table, Tabs, Tag, TextField, toast, useForm, type FormLike } from '../ui';
+import { InstallButton } from '../ui/apps';
 import { handBack, randomPassword, startJob } from '../ui/shared';
 
 const dumpsPath = () => (isMember() ? (can('backups.view') ? 'backups' : null) : 'databases/backups');
@@ -60,7 +61,7 @@ export default function Databases() {
   return (
     <>
       <Tabs value={engine} onChange={setEngine} items={(['mysql', 'postgres'] as Engine[]).map((e) => ({ id: e, label: NAME[e], count: q.data?.[e]?.databases?.length }))} />
-      <Load q={q}>{() => !d?.available ? <Empty icon="database" title={`${NAME[engine]} is not available`}>{d?.error || 'It is not installed, not running or its credentials are missing from the panel configuration.'}</Empty> : (
+      <Load q={q}>{() => !d?.available ? <Empty icon="database" title={`${NAME[engine]} is not available`} action={!isMember() && <InstallButton id={engine === 'mysql' ? 'mariadb' : 'postgresql'}>Open in Software</InstallButton>}>{d?.error || 'It is not installed, not running or its credentials are missing from the panel configuration.'}</Empty> : (
         <div className="cols" style={{ '--min': '440px' } as object}>
           <Panel title="Databases" actions={<><Search value={find} onChange={setFind} />{can('db.create') && <Button icon="add" kind="filled" onClick={newDb}>New database</Button>}</>}>
             <Table rows={d.databases as any[]} id={(x) => x.name} sort={[0, 1]} filter={[find, (x) => x.name]} onOpen={(x) => { openDialog((close) => <Tables engine={engine} name={x.name} close={close} />); }} empty={<Empty icon="database" title="No databases yet" action={can('db.create') && <Button kind="tonal" onClick={newDb}>New database</Button>} />} columns={[

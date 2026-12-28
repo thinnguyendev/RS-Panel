@@ -8,7 +8,7 @@ use crate::model::auth;
 use crate::model::config::State;
 use crate::model::db::User;
 use crate::model::err::{AppError, Res};
-use crate::model::guard;
+use crate::model::{guard, notify, second};
 use crate::presenter::accounts;
 
 pub struct Login {
@@ -31,12 +31,14 @@ pub fn bootstrap(state: &State, username: &str, password: &str) -> Res<Login> {
 }
 
 /// Verify the captcha and the credentials, apply the per-address limit and
-/// issue a session. `captcha_required` and `totp_required` ask for one more step.
+/// issue a session. `captcha_required`, `second_required` and `email_sent` ask for
+/// one more step.
 pub async fn login(
     state: &State,
     username: &str,
     password: &str,
     totp: Option<&str>,
+    send_email: bool,
     captcha: Option<&str>,
     ip: &str,
     portal: Option<i64>,
@@ -84,29 +86,36 @@ pub async fn login(
     if !auth::verify_password(password, &hash) {
         return failed(&user.username, "login_failed", "invalid username or password");
     }
-    if user.totp_enabled {
-        let Some(secret) = user.totp_secret.as_deref() else {
-            return Err(AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "TOTP is enabled but no secret is stored",
-            ));
-        };
-        let Some(code) = totp else {
-            // The captcha is spent; do not ask for another with the code.
+    let methods = second::methods(&state.db, &user)?;
+    let mut how = "the password";
+    if !methods.is_empty() {
+        // Until the code is right, the solved captcha counts for this step too.
+        let wait = || {
             guard.remember_pass(ip, username);
             guard.refund(ip);
-            return Err(denied("totp_required"));
         };
-        if !auth::verify_totp(secret, code) || !guard.first_use(user.id, code) {
-            return failed(&user.username, "login_totp_failed", "invalid TOTP code");
+        let code = totp.map(str::trim).filter(|c| !c.is_empty());
+        if send_email && methods.contains(&"email") {
+            wait();
+            let to = state.db.second(user.id)?.email;
+            let shown = second::send(state, &user, &to).await?;
+            return Err(denied(&format!("email_sent:{shown}")));
+        }
+        let Some(code) = code else {
+            wait();
+            return Err(denied(&format!("second_required:{}", methods.join(","))));
+        };
+        match second::check(state, &user, code)? {
+            Some(kind) => how = kind,
+            None => return failed(&user.username, "login_totp_failed", "This code is not right, or it has expired."),
         }
     }
     guard.drop_pass(ip, username);
-    enter(state, user, ip, portal)
+    enter(state, user, ip, portal, how)
 }
 
 /// Last step of every way to sign in: is this account allowed, and here?
-fn enter(state: &State, user: User, ip: &str, portal: Option<i64>) -> Res<Login> {
+fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str) -> Res<Login> {
     let guard = &state.sessions.guard;
     guard.clear(ip);
     let account = state.db.account(user.id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "invalid username or password"))?;
@@ -124,6 +133,7 @@ fn enter(state: &State, user: User, ip: &str, portal: Option<i64>) -> Res<Login>
     }
     let token = state.sessions.create(user.id, &user.username);
     state.db.audit(&user.username, "login", ip)?;
+    notify::signed_in(state, &user.username, ip, how);
     Ok(Login { user, token })
 }
 
@@ -138,7 +148,7 @@ pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &cra
     match crate::model::passkey::finish_login(state, headers, reply) {
         Ok(id) => {
             let (user, _) = state.db.find_user_by_id(id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "session expired"))?;
-            enter(state, user, ip, portal)
+            enter(state, user, ip, portal, "a passkey")
         }
         Err(e) => {
             guard.fail(&policy, ip);

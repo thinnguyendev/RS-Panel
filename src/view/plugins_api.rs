@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::model::config::State as SharedState;
 use crate::model::err::{AppError, Res};
-use crate::model::{plugins, security};
+use crate::model::{notify, plugins, security};
 use crate::view::http::AuthUser;
 
 // ---------------- plugins ----------------
@@ -452,41 +452,48 @@ pub async fn alerts_resolve(
     Ok(Json(json!({ "ok": true, "resolved": n })))
 }
 
+// ---------------- channels and outgoing mail ----------------
+
+pub async fn channels_get(State(state): State<SharedState>, _user: AuthUser) -> Res<Json<Value>> {
+    Ok(Json(json!({ "channels": notify::channels_json(&state), "mailer": notify::mailer_json(&state) })))
+}
+pub async fn channel_save(State(state): State<SharedState>, user: AuthUser, Json(c): Json<notify::Channel>) -> Res<Json<Value>> {
+    let what = format!("{} {}", c.kind, c.name);
+    let id = notify::save_channel(&state, c)?;
+    state.db.audit(&user.username, "channel_save", &what)?;
+    Ok(Json(json!({ "id": id })))
+}
+pub async fn channel_delete(State(state): State<SharedState>, user: AuthUser, Path(id): Path<String>) -> Res<Json<Value>> {
+    notify::delete_channel(&state, &id)?;
+    state.db.audit(&user.username, "channel_delete", &id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+pub async fn channel_test(State(state): State<SharedState>, _user: AuthUser, Path(id): Path<String>) -> Res<Json<Value>> {
+    notify::test(&state, &id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
 #[derive(Deserialize)]
-pub struct AlertTestReq {
+pub struct ChatsReq {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub token: String,
+}
+pub async fn telegram_chats(State(state): State<SharedState>, _user: AuthUser, Json(r): Json<ChatsReq>) -> Res<Json<Value>> {
+    Ok(Json(json!({ "chats": notify::telegram_chats(&state, &r.id, &r.token).await? })))
+}
+pub async fn mailer_save(State(state): State<SharedState>, user: AuthUser, Json(m): Json<notify::Mailer>) -> Res<Json<Value>> {
+    notify::save_mailer(&state, m)?;
+    state.db.audit(&user.username, "mailer_save", "")?;
+    Ok(Json(notify::mailer_json(&state)))
+}
+#[derive(Deserialize)]
+pub struct MailerTestReq {
     pub to: String,
 }
-
-/// Send a test notification through the configured channels.
-pub async fn alerts_test(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<AlertTestReq>,
-) -> Res<Json<Value>> {
-    let cfg = crate::model::alerts::load_settings(&state);
-    let mut results = Vec::new();
-    if !cfg.webhook_url.is_empty() {
-        let body = json!({
-            "source": "rspanel",
-            "severity": "info",
-            "title": "Test notification",
-            "detail": "Test webhook from RSPanel",
-        });
-        match state.http.post(&cfg.webhook_url).json(&body).timeout(std::time::Duration::from_secs(15)).send().await {
-            Ok(r) => results.push(json!({ "channel": "webhook", "ok": r.status().is_success(), "status": r.status().as_u16() })),
-            Err(e) => results.push(json!({ "channel": "webhook", "ok": false, "error": e.to_string() })),
-        }
-    }
-    if !cfg.email.is_empty() || !req.to.trim().is_empty() {
-        let to = if req.to.trim().is_empty() { cfg.email.clone() } else { req.to.trim().to_string() };
-        match crate::model::alerts::send_mail(&to, "RSPanel test notification", "This is a test message from RSPanel.").await {
-            Ok(_) => results.push(json!({ "channel": "email", "ok": true, "to": to })),
-            Err(e) => results.push(json!({ "channel": "email", "ok": false, "to": to, "error": e.msg })),
-        }
-    }
-    state.db.audit(&user.username, "alerts_test", "")?;
-    Ok(Json(json!({ "results": results })))
+pub async fn mailer_test(State(state): State<SharedState>, _user: AuthUser, Json(r): Json<MailerTestReq>) -> Res<Json<Value>> {
+    notify::mail(&state, r.to.trim(), "RS Panel test message", "Mail from RS Panel arrives here. Alerts and sign-in codes can use it.").await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------------- mail ----------------

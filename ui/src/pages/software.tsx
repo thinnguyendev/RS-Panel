@@ -9,6 +9,7 @@ import { bootSwitch, serviceActions } from './services';
 interface Series { id: string; label: string }
 interface Instance { series: string; package?: string; version: string; full?: string; update?: string | null; origin: string; external: boolean; held?: boolean; unit: string; active: boolean; enabled: boolean; configs: string[]; settings: boolean; port?: string | null }
 interface Product { id: string; name: string; about: string; vendor: string; multi: boolean; data: boolean; instances: Instance[]; blocked: string | null; series: Series[] }
+interface Tool { id: string; name: string; about: string; installed: boolean; page: string }
 interface Row { p: Product; i: Instance; name: string }
 type Reload = () => Promise<void>;
 
@@ -99,11 +100,71 @@ function openFiles(r: Row, reload: Reload) {
   ));
 }
 
+// ---------------- several at once ----------------
+
+/** What usually goes together, to start from. */
+const SETS: [string, string[]][] = [['Websites', ['nginx', 'php', 'mariadb', 'acme']], ['WordPress', ['nginx', 'php', 'mariadb', 'redis', 'acme']], ['Containers', ['nginx', 'docker', 'acme']], ['Protection', ['ufw', 'fail2ban']]];
+function Choose({ products, tools, reload, close }: { products: Product[]; tools: Tool[]; reload: Reload; close: () => void }) {
+  const [pick, setPick] = useState<Record<string, string | undefined>>({});
+  const open = products.filter((p) => !p.instances.length && !p.blocked);
+  const more = tools.filter((t) => !t.installed);
+  const ids = [...open, ...more].map((x) => x.id);
+  const newest = (id: string) => open.find((p) => p.id === id)?.series[0]?.id ?? '';
+  const set = (id: string, on: boolean) => setPick((o) => ({ ...o, [id]: on ? newest(id) : undefined, ...(on && id === 'mysql' ? { mariadb: undefined } : on && id === 'mariadb' ? { mysql: undefined } : {}) }));
+  const chosen = ids.filter((id) => pick[id] !== undefined);
+  const row = (x: { id: string; name: string; about: string }, series?: Series[]) => (
+    <div className="pick" key={x.id}>
+      <Checkbox label={x.name} checked={pick[x.id] !== undefined} onChange={(on) => set(x.id, on)} />
+      <span className="muted small">{x.about}</span>
+      {!!series?.length && pick[x.id] !== undefined && <Select label="Version" value={pick[x.id]!} onChange={(v) => setPick((o) => ({ ...o, [x.id]: v }))} options={series.map((s): [string, string] => [s.id, s.label])} />}
+    </div>
+  );
+  return (
+    <FormDialog title="Choose what to install" submit={chosen.length ? `Install ${chosen.length}` : 'Install'} disabled={!chosen.length} close={close} onSubmit={() => startJob(POST('software/setup', { items: chosen.map((id) => ({ id, series: pick[id] })) }), () => void reload())}>
+      <div className="row wrap"><span className="muted small">Select a set:</span>{SETS.map(([name, list]) => { const left = list.filter((id) => ids.includes(id)); return left.length > 0 && <Button key={name} onClick={() => left.forEach((id) => set(id, true))}>{name}</Button>; })}</div>
+      {open.length > 0 && <div><div className="strong">Services</div>{open.map((p) => row(p, p.series))}</div>}
+      {more.length > 0 && <div><div className="strong">Tools for the panel</div>{more.map((t) => row(t))}</div>}
+      {!ids.length && <p>Everything is installed already.</p>}
+      <p className="muted small">Nothing else is installed. If one of them fails, the others still go through.</p>
+    </FormDialog>
+  );
+}
+function InstallTool({ t, done, close }: { t: Tool; done: () => void; close: () => void }) {
+  return <FormDialog size="small" title={`Install ${t.name}`} submit="Install" close={close} onSubmit={() => startJob(POST('software/setup', { items: [{ id: t.id }] }), done)}><p>{t.about}</p><p className="muted small">{t.id === 'acme' ? 'Downloaded from its official address.' : 'Comes from your distribution and is updated with the system.'}</p></FormDialog>;
+}
+
+/** Programs the panel itself uses. Quiet when nothing is missing. */
+function Core() {
+  const q = useApi<{ core: { name: string; why: string; ok: boolean }[] }>('upkeep');
+  const missing = q.data?.core.filter((c) => !c.ok) ?? [];
+  if (!missing.length) return null;
+  return <Banner tone="warn" action={<Button kind="text" onClick={() => startJob(POST('upkeep/core'), () => void q.reload())}>Install</Button>}>The panel works best with these: {missing.map((c) => `${c.name} (${c.why.charAt(0).toLowerCase()}${c.why.slice(1)})`).join(', ')}.</Banner>;
+}
+
 // ---------------- server software ----------------
 
 function Catalogue() {
-  const q = useApi<{ os: string; arch: string; supported: boolean; products: Product[] }>('software', 30_000);
-  const install = (p: Product) => openDialog((close) => <Install p={p} reload={q.reload} close={close} />);
+  const q = useApi<{ os: string; arch: string; supported: boolean; products: Product[]; tools: Tool[] }>('software', 30_000);
+  const [want, setWant] = useQueryState('install', '');
+  const [back, setBack] = useQueryState('back', '');
+  const done = async () => {
+    await q.reload();
+    // Only a page of the panel, never another address.
+    if (/^\/[a-z]/.test(back)) { const to = back; toast('Installation finished', 'ok', { label: 'Go back', onClick: () => { location.hash = to; } }); setBack(''); }
+  };
+  const install = (p: Product) => openDialog((close) => <Install p={p} reload={done} close={close} />);
+  const add = (t: Tool) => openDialog((close) => <InstallTool t={t} done={() => void done()} close={close} />);
+  // Sent here by a page that misses a program.
+  useEffect(() => {
+    if (!want || !q.data) return;
+    const id = want;
+    setWant('');
+    const t = q.data.tools.find((x) => x.id === id), p = q.data.products.find((x) => x.id === id);
+    if (t && !t.installed) add(t);
+    else if (p && !p.blocked && (p.multi || !p.instances.length)) install(p);
+    else if (t || p) toast(p?.blocked && !p.instances.length ? p.blocked : `${(t ?? p)!.name} is already installed`);
+    // eslint-disable-next-line
+  }, [want, q.data]);
   const actions = (r: Row): (RowAction | false | null | undefined)[] => {
     const { p, i, name } = r;
     const path = `software/${p.id}/service`;
@@ -127,8 +188,9 @@ function Catalogue() {
       return (
         <>
           {!d.supported && <Banner tone="warn">Installing and changing versions needs Ubuntu or Debian. This server runs {d.os || 'another system'}.</Banner>}
+          <Core />
           <Panel title="Installed">
-            <Table rows={rows} id={(r) => `${r.p.id}${r.i.series}${r.i.external}`} empty={<Empty icon="install_desktop" title="Nothing installed yet">Choose something to install below.</Empty>} columns={[
+            <Table rows={rows} id={(r) => `${r.p.id}${r.i.series}${r.i.external}`} empty={<Empty icon="install_desktop" title="Nothing installed yet" action={d.supported && <Button kind="tonal" onClick={() => { openDialog((close) => <Choose products={d.products} tools={d.tools} reload={q.reload} close={close} />); }}>Choose apps</Button>}>This server starts empty. Pick only what you need.</Empty>} columns={[
               { head: 'Name', cell: (r) => <Two a={r.name} b={<>{r.i.unit}{r.i.port && ` · port ${r.i.port}`}</>} /> },
               { head: 'Version', cell: (r) => <span className="row wrap"><span className="mono">{r.i.version || 'unknown'}</span>{r.i.held ? <Tag>held</Tag> : r.i.update && <Tag tone="info">{r.i.update} available</Tag>}</span> },
               { head: 'Source', grow: true, cell: (r) => <span className="muted">{r.i.origin}</span> },
@@ -136,12 +198,19 @@ function Catalogue() {
               { head: 'At boot', cell: (r) => bootSwitch(`software/${r.p.id}/service`, r.name, r.i, q.reload, query(r.i)) },
             ]} actions={actions} />
           </Panel>
-          <Panel title="Available" meta={`${d.os} · ${d.arch}`}>
+          <Panel title="Available" meta={`${d.os} · ${d.arch}`} actions={d.supported && <Button icon="library_add" onClick={() => { openDialog((close) => <Choose products={d.products} tools={d.tools} reload={q.reload} close={close} />); }}>Choose several</Button>}>
             <Table rows={more} id={(p) => p.id} columns={[
               { head: 'Name', cell: (p) => <Two a={p.instances.length ? `${p.name}, another version` : p.name} b={`from ${p.vendor}`} /> },
               { head: 'About', grow: true, cell: (p) => <span className="muted">{p.blocked ?? p.about}</span> },
               { head: 'Versions', wideOnly: true, cell: (p) => <span className="mono small">{p.id === 'nginx' ? 'stable, mainline' : p.series.slice(0, 4).map((s) => s.id).join(', ')}</span> },
               { head: '', cell: (p) => <Button icon="download" disabled={!!p.blocked} onClick={() => install(p)}>Install</Button> },
+            ]} />
+          </Panel>
+          <Panel title="Tools for the panel">
+            <Table rows={d.tools} id={(t) => t.id} columns={[
+              { head: 'Name', cell: (t) => <span className="strong">{t.name}</span> },
+              { head: 'About', grow: true, cell: (t) => <span className="muted">{t.about}</span> },
+              { head: '', cell: (t) => (t.installed ? <a className="btn text" href={`#${t.page}`}><span>Open</span></a> : <Button icon="download" disabled={!d.supported} onClick={() => add(t)}>Install</Button>) },
             ]} />
           </Panel>
         </>

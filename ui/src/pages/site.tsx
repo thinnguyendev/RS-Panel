@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { can, enc, GET, isMember, POST, PUT, useApi } from '../api';
-import { fmtBytes, fmtClock, fmtDay, fmtNum, fmtTime } from '../format';
+import { useEffect, useState } from 'react';
+import { can, enc, GET, isMember, POST, PUT, qs, useApi } from '../api';
+import { fmtBytes, fmtClock, fmtDate, fmtDay, fmtMonth, fmtNum, fmtShort, fmtTime } from '../format';
 import { go, useQueryState, useRoute } from '../router';
-import { Banner, Button, confirm, Empty, Facts, FormDialog, FormGrid, LinkButton, Load, LogView, openDialog, Panel, Segmented, Select, SettingRow, Stats, Switch, Tabs, TextArea, TextField, toast, useForm } from '../ui';
+import { Banner, Button, confirm, Dialog, Empty, Facts, FormDialog, FormGrid, LinkButton, Load, LogView, openDialog, Panel, Segmented, Select, SettingRow, Stats, Status, Switch, Tabs, TextArea, TextField, toast, useForm } from '../ui';
 import { Bars, TimeChart } from '../ui/chart';
 import { CodeEditor, openEditor, startJob } from '../ui/shared';
 import { canBrowse, CertTag, deleteSite, openFolder, KIND, SiteFields, SiteState, siteUrl, splitList, target, type Site } from './sites';
@@ -40,32 +40,60 @@ export default function SitePage() {
   );
 }
 
+const RANGES: [string, string][] = [['24h', 'Last 24 hours'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['month', 'This month'], ['last_month', 'Last month'], ['year', 'This year'], ['custom', 'Choose dates…']];
+const change = (now: number, before: number | undefined) => (before ? `${now >= before ? '+' : '−'}${Math.abs(((now - before) / before) * 100).toFixed(0)}% vs the time before` : undefined);
 function Traffic({ name }: { name: string }) {
-  const [range, setRange] = useState<'24' | '168' | '720'>('24');
-  const q = useApi(`sites/${enc(name)}/traffic?hours=${range}`, 60_000);
+  const [range, setRange] = useQueryState('range', '24h');
+  const [from, setFrom] = useQueryState('from', '');
+  const [to, setTo] = useQueryState('to', '');
+  const custom = range === 'custom';
+  const ready = !custom || (!!from && !!to && from <= to);
+  // While dates are being chosen the last complete answer stays on screen.
+  const wanted = `sites/${enc(name)}/traffic?${qs({ range, from: custom ? from : '', to: custom ? to : '' })}`;
+  const [path, setPath] = useState(wanted);
+  useEffect(() => { if (ready) setPath(wanted); }, [ready, wanted]);
+  const q = useApi(path, 60_000);
+  const { reload } = q;
+  const pending = q.data?.pending ?? 0;
+  useEffect(() => { if (!pending) return; const t = setInterval(() => void reload(), 4000); return () => clearInterval(t); }, [pending, reload]);
   const list = (rows: any[]) => rows.map((r) => ({ key: r.key, label: <span className="mono">{r.key}</span>, value: r.count }));
   return (
     <Load q={q}>{(t: any) => {
       const pct = (k: string) => (t.requests ? `${((t.status[k] / t.requests) * 100).toFixed(1)}% of requests` : '—');
-      const time = t.step < 86400 ? fmtClock : fmtDay;
+      const day = (d: string) => fmtDate(d);
+      const none = 'No requests in this period.';
+      const pick = (v: string) => {
+        if (v !== 'custom') return setRange(v);
+        // Start from what is on screen, within what was recorded.
+        const first = t.first_date && t.from_date < t.first_date ? t.first_date : t.from_date;
+        go(location.hash.slice(1).split('?')[0]!, { ...Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] ?? '')), range: 'custom', from: first, to: t.to_date > t.today ? t.today : t.to_date });
+      };
       return (
         <>
+          <div className="row wrap range">
+            <Select label="Period" value={range} onChange={pick} options={RANGES} />
+            {custom && <>
+              <TextField label="From" type="date" min={t.first_date ?? undefined} max={to || t.today} value={from} onChange={setFrom} />
+              <TextField label="To" type="date" min={from || (t.first_date ?? undefined)} max={t.today} value={to} onChange={setTo} />
+            </>}
+            <span className="muted small grow">{t.from_date === t.to_date ? day(t.from_date) : `${day(t.from_date)} – ${day(t.to_date)}`}{t.first_date && ` · recorded since ${day(t.first_date)}`} · {t.timezone}</span>
+          </div>
+          {pending > 0 && <Banner tone="info">Reading the log of this website: {fmtBytes(pending)} to go. The numbers grow until it is done.</Banner>}
           <Stats items={[
-            { label: 'Requests', value: fmtNum(t.requests) },
-            { label: 'Unique addresses', value: fmtNum(t.visitors) },
-            { label: 'Data sent', value: fmtBytes(t.bytes) },
+            { label: 'Requests', value: fmtNum(t.requests), sub: change(t.requests, t.previous?.requests) },
+            { label: 'Unique addresses', value: fmtNum(t.visitors), sub: change(t.visitors, t.previous?.visitors) },
+            { label: 'Data sent', value: fmtBytes(t.bytes), sub: change(t.bytes, t.previous?.bytes) },
             { label: 'Client errors (4xx)', value: fmtNum(t.status['4xx']), sub: pct('4xx') },
             { label: 'Server errors (5xx)', value: fmtNum(t.status['5xx']), sub: pct('5xx'), tone: t.status['5xx'] ? 'bad' : undefined },
           ]} />
-          {t.truncated && <Banner tone="info">The log is large, so only its most recent part is counted (from {fmtTime(t.oldest)}).</Banner>}
-          <Panel title="Requests" meta={t.step < 86400 ? 'per hour' : 'per day'} actions={<Segmented label="Time range" value={range} onChange={setRange} items={[{ id: '24', label: '24h' }, { id: '168', label: '7d' }, { id: '720', label: '30d' }]} />}>
-            <TimeChart data={t.buckets} bars format={(n) => fmtNum(Math.round(n))} time={time} series={[{ label: 'Requests', value: (b: any) => b.requests, color: 'var(--chart-1)' }]} />
+          <Panel title="Requests" meta={`per ${t.step}`}>
+            <TimeChart data={t.buckets} bars format={(n) => fmtNum(Math.round(n))} time={t.step === 'hour' ? (t.buckets.length > 25 ? fmtShort : fmtClock) : t.step === 'month' ? fmtMonth : fmtDay} series={[{ label: 'Requests', value: (b: any) => b.requests, color: 'var(--chart-1)' }]} />
           </Panel>
           <div className="cols" style={{ '--min': '340px' } as object}>
-            <Panel title="Top pages"><Bars items={list(t.top_paths)} format={fmtNum} empty="No requests in this period." /></Panel>
-            <Panel title="Top addresses"><Bars items={list(t.top_ips)} format={fmtNum} empty="No requests in this period." /></Panel>
-            <Panel title="Referrers"><Bars items={list(t.top_referers)} format={fmtNum} empty="No referrers recorded." /></Panel>
-            <Panel title="Not found (404)"><Bars items={list(t.top_missing)} format={fmtNum} empty="No missing pages." /></Panel>
+            <Panel title="Top pages"><Bars items={list(t.top_paths)} format={fmtNum} empty={none} /></Panel>
+            <Panel title="Top addresses"><Bars items={list(t.top_ips)} format={fmtNum} empty={none} /></Panel>
+            <Panel title="Referrers"><Bars items={list(t.top_referers)} format={fmtNum} empty="No referrers in this period." /></Panel>
+            <Panel title="Not found (404)"><Bars items={list(t.top_missing)} format={fmtNum} empty="No missing pages in this period." /></Panel>
           </div>
         </>
       );
@@ -130,14 +158,24 @@ function UploadCert({ name, close, done }: { name: string; close: () => void; do
   );
 }
 export async function issueCert(name: string, reload: () => Promise<void>) {
-  await POST(`sites/${enc(name)}/ssl/issue`);
-  toast('Certificate issued');
+  const r = await POST(`sites/${enc(name)}/ssl/issue`);
+  toast(r.result?.method === 'dns' ? 'Certificate issued, checked by a DNS record' : 'Certificate issued');
   await reload();
+}
+/** Whether Let's Encrypt would reach this server, before asking it. */
+function CertCheck({ r, close }: { r: { ok: boolean; problem: string | null; hint: string; dns: boolean; names: { name: string; ok: boolean; detail: string }[] }; close: () => void }) {
+  return (
+    <Dialog title="Certificate check" close={close}>
+      <Banner tone={r.ok ? (r.hint ? 'warn' : 'ok') : r.dns ? 'info' : 'bad'}>{r.problem ? <>{r.problem} {r.dns ? 'That is fine here: the certificate can be checked by a DNS record through your Cloudflare account.' : 'Connecting the Cloudflare account of this domain avoids the problem: the check then uses a DNS record.'}</> : r.hint || 'The check reaches this server. A certificate can be issued and renewed.'}</Banner>
+      {r.names.map((n) => <SettingRow key={n.name} title={<span className="mono">{n.name}</span>} hint={n.detail}><Status tone={n.ok ? 'ok' : 'warn'}>{n.ok ? 'Reached' : 'Not reached'}</Status></SettingRow>)}
+      <p className="muted small">The panel answers these checks before any redirect, password or program of the website. If a proxy or another server is in front, it has to pass <span className="mono">/.well-known/acme-challenge/</span> on.</p>
+    </Dialog>
+  );
 }
 function Ssl({ s, reload }: { s: Site; reload: () => Promise<void> }) {
   const c = s.status?.cert;
   return (
-    <Panel title="Certificate" actions={can('sites.ssl') && <><Button icon="upload" onClick={() => uploadCert(s.name, reload)}>Upload</Button><Button kind="filled" icon="verified_user" onClick={() => issueCert(s.name, reload)}>{c ? 'Reissue' : 'Issue certificate'}</Button></>}>
+    <Panel title="Certificate" actions={can('sites.ssl') && <><Button icon="network_check" onClick={async () => { const r = await POST(`sites/${enc(s.name)}/ssl/test`); openDialog((close) => <CertCheck r={r} close={close} />); }}>Check</Button><Button icon="upload" onClick={() => uploadCert(s.name, reload)}>Upload</Button><Button kind="filled" icon="verified_user" onClick={() => issueCert(s.name, reload)}>{c ? 'Reissue' : 'Issue certificate'}</Button></>}>
       {c ? <Facts items={[['Status', <CertTag site={s} />], ['Issuer', c.issuer], ['Expires', fmtTime(c.expires)], ['Covers', (c.sans ?? []).join(', ') || s.name]]} />
         : <Empty icon="lock_open" title="No certificate">Issue a free Let's Encrypt certificate. The domain must already point at this server.</Empty>}
       {s.status?.cert_error && <Banner tone="warn">{s.status.cert_error}</Banner>}

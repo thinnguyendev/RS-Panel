@@ -28,7 +28,10 @@ Account
   user password [USER]       Same as `password`
   user create USER           Create an extra account (prompts for a password)
   user rename OLD NEW        Rename an account
-  totp disable [USER]        Disable two-factor authentication (recovery)
+  totp disable [USER]        Turn two-step sign-in off, app and email (recovery)
+
+Server
+  setup                      Install what the panel itself needs, and look after logs
 
 Sign-in protection
   protect on|off             Fail2Ban for SSH, the panel and repeat offenders
@@ -82,6 +85,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         "password" => password(rest).await,
         "user" => user(rest).await,
         "totp" => totp(rest).await,
+        "setup" => setup(rest).await,
         "protect" => protect(rest).await,
         "waf" => website_protection(rest).await,
         "default-page" => default_page(rest).await,
@@ -433,6 +437,24 @@ fn captcha(rest: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Everything the panel cannot work without. Safe to run again.
+async fn setup(rest: &[String]) -> anyhow::Result<()> {
+    let (_, cfg) = load_config()?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let state = crate::model::config::AppState::new(cfg).await?;
+    let script = crate::model::upkeep::core_script(&state);
+    let done = tokio::process::Command::new("/bin/sh").arg("-c").arg(&script).env("HOME", "/root").status().await?;
+    // Logs of a server that somebody else set up are left as they are.
+    if !rest.iter().any(|a| a == "--keep-logs") && crate::model::upkeep::first_run(&state)? {
+        crate::model::upkeep::apply(&state).await?;
+        println!("Logs are looked after: see Logs, Care in the panel");
+    }
+    let missing: Vec<&str> = crate::model::upkeep::core(&state).into_iter().filter(|c| !c.ok).map(|c| c.name).collect();
+    anyhow::ensure!(missing.is_empty() && done.success(), "still missing: {}", missing.join(", "));
+    println!("Everything the panel needs is installed");
+    Ok(())
+}
+
 async fn totp(rest: &[String]) -> anyhow::Result<()> {
     match rest.first().map(String::as_str) {
         Some("disable") => {
@@ -443,13 +465,13 @@ async fn totp(rest: &[String]) -> anyhow::Result<()> {
             let Some((user, _)) = db.find_user(&username)? else {
                 anyhow::bail!("user '{username}' not found");
             };
-            if !user.totp_enabled {
-                println!("TOTP is already disabled for '{username}'");
+            if !user.totp_enabled && !db.second(user.id)?.email_on {
+                println!("Two-step sign-in is already off for '{username}'");
                 return Ok(());
             }
-            accounts::force_disable_totp(&db, &username)?;
+            accounts::force_disable_second(&db, &username)?;
             db.audit(&username, "totp_disabled_cli", "")?;
-            println!("TOTP disabled for '{username}'");
+            println!("Two-step sign-in (app and email) is off for '{username}'");
             restart_after_change(args).await;
             Ok(())
         }

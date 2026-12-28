@@ -327,3 +327,10 @@ a.stat:hover { text-decoration: none; background: var(--md-sys-color-surface-con
 .notes li.unread::before { content: ''; position: absolute; inset-inline-start: 5px; inset-block-start: 17px; inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--md-sys-color-primary); }
 .note-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .note-icon { flex: none; color: var(--tone); }
+
+/* ---------- period of statistics, app list, recovery codes ---------- */
+.range > .field { flex: 0 1 190px; }
+.pick { display: grid; grid-template-columns: 150px 1fr; gap: 0 12px; align-items: center; padding-block: 4px; border-block-end: var(--hairline); }
+.pick > .field { grid-column: 1 / -1; margin-block-end: 8px; max-inline-size: 320px; }
+@media (max-width: 599px) { .pick { grid-template-columns: 1fr; } .range > .field { flex: 1 1 140px; } .range > .muted { flex: 1 0 100%; } }
+.codes { columns: 2; margin: 0; padding: 12px; line-height: 1.9; border-radius: var(--md-sys-shape-corner-small); background: var(--md-sys-color-surface-container-high); user-select: all; }
