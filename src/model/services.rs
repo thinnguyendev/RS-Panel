@@ -15,7 +15,13 @@ const T: Duration = Duration::from_secs(60);
 /// so the API can never be used to poke arbitrary units.
 const MANAGED: &[(&str, &str, &str)] = &[
     ("nginx", "Nginx", "web"),
-    ("php-fpm-84", "PHP-FPM 8.4", "php"),
+    ("apache2", "Apache", "web"),
+    ("php-fpm-84", "PHP-FPM 8.4 (aaPanel)", "php"),
+    ("php8.5-fpm", "PHP-FPM 8.5", "php"),
+    ("php8.4-fpm", "PHP-FPM 8.4", "php"),
+    ("php8.3-fpm", "PHP-FPM 8.3", "php"),
+    ("php8.2-fpm", "PHP-FPM 8.2", "php"),
+    ("php8.1-fpm", "PHP-FPM 8.1", "php"),
     ("mariadb", "MariaDB", "database"),
     ("postgresql", "PostgreSQL", "database"),
     ("postgresql@16-main", "PostgreSQL 16", "database"),

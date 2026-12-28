@@ -33,6 +33,22 @@ pub struct Component {
     pub config: Option<&'static str>,
 }
 
+/// PHP-FPM from a package.
+macro_rules! php {
+    ($v:literal) => {
+        Component {
+            id: concat!("php", $v, "-fpm"),
+            name: concat!("PHP ", $v),
+            kind: "runtime",
+            unit: Some(concat!("php", $v, "-fpm")),
+            version_cmd: concat!("/usr/bin/php", $v),
+            version_args: &["-v"],
+            test_cmd: Some((concat!("/usr/sbin/php-fpm", $v), &["-t"])),
+            config: Some(concat!("/etc/php/", $v, "/fpm/php.ini")),
+        }
+    };
+}
+
 /// The fixed catalogue. Anything outside this list is never touched.
 pub const COMPONENTS: &[Component] = &[
     Component {
@@ -40,10 +56,20 @@ pub const COMPONENTS: &[Component] = &[
         name: "Nginx",
         kind: "web-server",
         unit: Some("nginx"),
-        version_cmd: "nginx",
+        version_cmd: "/www/server/nginx/sbin/nginx",
         version_args: &["-v"],
-        test_cmd: Some(("nginx", &["-t"])),
+        test_cmd: Some(("/www/server/nginx/sbin/nginx", &["-t"])),
         config: Some("/www/server/nginx/conf/nginx.conf"),
+    },
+    Component {
+        id: "nginx",
+        name: "Nginx",
+        kind: "web-server",
+        unit: Some("nginx"),
+        version_cmd: "/usr/sbin/nginx",
+        version_args: &["-v"],
+        test_cmd: Some(("/usr/sbin/nginx", &["-t"])),
+        config: Some("/etc/nginx/nginx.conf"),
     },
     Component {
         id: "php-fpm-84",
@@ -55,6 +81,11 @@ pub const COMPONENTS: &[Component] = &[
         test_cmd: Some(("/www/server/php/84/sbin/php-fpm", &["-t"])),
         config: Some("/www/server/php/84/etc/php.ini"),
     },
+    php!("8.1"),
+    php!("8.2"),
+    php!("8.3"),
+    php!("8.4"),
+    php!("8.5"),
     Component {
         id: "mariadb",
         name: "MariaDB",
@@ -84,6 +115,17 @@ pub const COMPONENTS: &[Component] = &[
         version_args: &["--help"],
         test_cmd: None,
         config: Some("/www/server/pure-ftpd/etc/pure-ftpd.conf"),
+    },
+    Component {
+        id: "pure-ftpd",
+        name: "Pure-FTPd",
+        kind: "ftp",
+        unit: Some("pure-ftpd"),
+        version_cmd: "/usr/sbin/pure-ftpd",
+        version_args: &["--help"],
+        test_cmd: None,
+        // The package keeps one small file per option next to this one.
+        config: Some("/etc/pure-ftpd/pure-ftpd.conf"),
     },
     Component {
         id: "docker",
@@ -138,7 +180,26 @@ pub const COMPONENTS: &[Component] = &[
 ];
 
 pub fn component(id: &str) -> Option<&'static Component> {
-    COMPONENTS.iter().find(|c| c.id == id)
+    components().into_iter().find(|c| c.id == id)
+}
+
+/// One entry per component. Nginx and Pure-FTPd are listed for aaPanel's build
+/// and for the package: the one that is installed counts. Runtimes and builds
+/// of aaPanel that are not there are left out.
+fn components() -> Vec<&'static Component> {
+    pick(|p| std::path::Path::new(p).exists())
+}
+
+fn pick(exists: impl Fn(&str) -> bool) -> Vec<&'static Component> {
+    let mut out: Vec<&'static Component> = Vec::new();
+    for c in COMPONENTS {
+        let there = !c.version_cmd.starts_with('/') || exists(c.version_cmd);
+        if !there && (c.kind == "runtime" || c.version_cmd.starts_with("/www/")) || out.iter().any(|o| o.id == c.id) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn first_line(text: &str) -> String {
@@ -315,7 +376,7 @@ async fn unit_state(unit: &str) -> Value {
 pub async fn list(state: &State) -> Res<Vec<Value>> {
     let _ = state;
     let mut out = Vec::new();
-    for c in COMPONENTS {
+    for c in components() {
         let installed = run_component(c).await.is_some();
         let mut entry = json!({
             "id": c.id,
@@ -475,11 +536,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn components_follow_what_is_installed() {
+        let conf = |v: &[&'static Component], id: &str| v.iter().find(|c| c.id == id).and_then(|c| c.config);
+        let old = pick(|p| p.starts_with("/www/"));
+        assert_eq!(conf(&old, "nginx"), Some("/www/server/nginx/conf/nginx.conf"));
+        assert!(conf(&old, "php-fpm-84").is_some() && conf(&old, "php8.4-fpm").is_none());
+        let new = pick(|p| p.starts_with("/usr/") && !p.contains("php8.3"));
+        assert_eq!(conf(&new, "nginx"), Some("/etc/nginx/nginx.conf"));
+        assert_eq!(conf(&new, "pure-ftpd"), Some("/etc/pure-ftpd/pure-ftpd.conf"));
+        assert!(conf(&new, "php-fpm-84").is_none() && conf(&new, "php8.4-fpm").is_some() && conf(&new, "php8.3-fpm").is_none());
+        assert_eq!(new.iter().filter(|c| c.id == "nginx").count(), 1);
+    }
+
+
+    #[test]
     fn catalogue_is_unique_and_complete() {
-        let mut ids: Vec<&str> = COMPONENTS.iter().map(|c| c.id).collect();
+        let shown = pick(|_| true);
+        let mut ids: Vec<&str> = shown.iter().map(|c| c.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), COMPONENTS.len());
+        assert_eq!(ids.len(), shown.len());
         for c in COMPONENTS {
             assert!(!c.name.is_empty());
             assert!(!c.kind.is_empty());
