@@ -215,7 +215,7 @@ pub async fn check_path(state: &State, path: &str) -> Res<()> {
 pub fn needs(method: &Method, route: &str) -> Option<&'static str> {
     let read = *method == Method::GET;
     Some(match (method.as_str(), route) {
-        (_, "/health" | "/auth/me" | "/auth/password" | "/auth/totp/setup" | "/auth/totp/enable" | "/auth/totp/disable") => "",
+        (_, "/health" | "/auth/me" | "/auth/password" | "/auth/totp/setup" | "/auth/totp/enable" | "/auth/totp/disable" | "/auth/second" | "/auth/second/send" | "/auth/email/setup" | "/auth/email/enable" | "/auth/email/disable" | "/auth/recovery") => "",
         (_, "/auth/passkeys" | "/auth/passkeys/start" | "/auth/passkeys/{id}") => "",
         ("GET", "/audit" | "/jobs" | "/jobs/{id}" | "/php-versions" | "/prefs" | "/timezones") => "",
         ("POST", "/release") => "",
@@ -223,7 +223,7 @@ pub fn needs(method: &Method, route: &str) -> Option<&'static str> {
         ("POST", "/sites") => "sites.create",
         ("PUT", "/sites/{name}" | "/sites/{name}/state" | "/sites/{name}/aliases") => "sites.edit",
         ("DELETE", "/sites/{name}") => "sites.delete",
-        ("POST", "/sites/{name}/ssl/issue" | "/sites/{name}/ssl/cert") => "sites.ssl",
+        ("POST", "/sites/{name}/ssl/issue" | "/sites/{name}/ssl/test" | "/sites/{name}/ssl/cert") => "sites.ssl",
         ("POST", "/sites/{name}/backup") => "backups.create",
         ("POST", "/sites/{name}/restore") => "backups.restore",
         ("GET", "/files/list" | "/files/tree" | "/files/read" | "/files/download") => "files.view",

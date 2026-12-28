@@ -62,7 +62,7 @@ function PhpSelect({ f }: { f: FormLike }) {
   // An empty value means the newest installed version.
   const options: [string, string][] = [['', have[0] ? `Newest (PHP ${have[0].label})` : 'Newest installed'], ...have.map((v): [string, string] => [v.id, `PHP ${v.label}`])];
   if (cur && !have.some((v) => v.id === cur)) options.push([cur, `${cur} (not installed)`]);
-  return <Select label="PHP version" hint={q.data && !have.length ? 'No PHP is installed. Add it on the Software page.' : undefined} {...f.bind('php_version')} options={options} />;
+  return <Select label="PHP version" hint={q.data && !have.length ? <>No PHP is installed. {!isMember() && <a href="#/software?install=php&back=/sites">Install it</a>}</> : undefined} {...f.bind('php_version')} options={options} />;
 }
 
 /** Fields shared by the create dialog and the settings tab. */

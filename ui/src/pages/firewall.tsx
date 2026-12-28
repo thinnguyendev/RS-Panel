@@ -2,7 +2,7 @@ import { DEL, POST, PUT, useApi } from '../api';
 import { plural } from '../format';
 import { useQueryState } from '../router';
 import { Banner, Button, confirm, Empty, Facts, FormDialog, FormGrid, Load, openDialog, Panel, Search, Select, SettingRow, Status, Switch, Table, Tabs, Tag, TextArea, TextField, toast, useForm } from '../ui';
-import { startJob } from '../ui/shared';
+import { NeedsApp } from '../ui/apps';
 
 interface Rule { number: number; to: string; action: string; from: string; comment: string; log: boolean }
 interface State { available: boolean; active: boolean; rules: Rule[]; incoming: string; outgoing: string; logging: string; essentials: { port: number; label: string; open: boolean }[]; docker_ports: number[]; added: string[] }
@@ -88,7 +88,7 @@ function Rules() {
     await q.reload();
   };
   return (
-    <Load q={q}>{(d) => !d.available ? <Panel><Empty icon="shield" title="UFW is not installed" action={<Button kind="tonal" onClick={() => startJob(POST('shield/install/ufw'), () => void q.reload())}>Install UFW</Button>}>The firewall that this page manages. Installing does not turn it on.</Empty></Panel> : (
+    <Load q={q}>{(d) => !d.available ? <Panel><NeedsApp id="ufw" name="UFW" icon="shield">The firewall that this page manages. Installing does not turn it on.</NeedsApp></Panel> : (
       <>
         {!d.active && <Banner tone="bad">The firewall is off. Every listening port is reachable from the internet.</Banner>}
         {d.active && missing(d).length > 0 && <Banner tone="warn">In use but not open to everyone: {missing(d).map((e) => `${e.label} (${e.port})`).join(', ')}.</Banner>}
@@ -179,7 +179,7 @@ function Protection() {
       return (
         <>
           <Panel title="Ban attackers" meta={d.fail2ban.installed ? <Status tone={d.fail2ban.running ? 'ok' : 'warn'}>{d.fail2ban.running ? 'Fail2Ban is running' : 'Fail2Ban is not running'}</Status> : undefined} actions={d.fail2ban.installed && <a className="btn text" href="#/security?tab=fail2ban"><span>Banned addresses</span></a>}>
-            {!d.fail2ban.installed ? <Empty icon="shield" title="Fail2Ban is not installed" action={<Button kind="tonal" onClick={() => startJob(POST('shield/install/fail2ban'), () => void q.reload())}>Install Fail2Ban</Button>}>It reads the logs and closes the server to addresses that keep failing.</Empty> : <>
+            {!d.fail2ban.installed ? <NeedsApp id="fail2ban" name="Fail2Ban" icon="shield">It reads the logs and closes the server to addresses that keep failing.</NeedsApp> : <>
               {row('ssh', 'sshd', 'SSH', 'Repeated wrong passwords and keys.', d.ssh_elsewhere ? `Already guarded by a jail of this server.${bans('sshd')}` : undefined)}
               {row('panel', 'rspanel-panel', 'This panel', 'Repeated failed sign-ins, also to sub account panels. Closes every port, not only the panel.')}
               {row('web', 'rspanel-web', 'Website scanners', 'Asking for .env, .git, backups of wp-config.php and similar files.', web)}

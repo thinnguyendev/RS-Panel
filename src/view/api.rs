@@ -14,6 +14,7 @@ use crate::model::auth::{self, SESSION_TTL};
 use crate::view::http::{self, AuthUser, Portal, COOKIE_NAME};
 use crate::model::err::{AppError, Res};
 use crate::model::guard::{self, Policy};
+use crate::model::second;
 use crate::model::files::{self, Op};
 use crate::presenter::{accounts, auth as auth_uc};
 
@@ -25,6 +26,9 @@ pub struct LoginReq {
     pub password: String,
     #[serde(default)]
     pub totp: Option<String>,
+    /// Send a code by email now.
+    #[serde(default)]
+    pub send_email: bool,
     #[serde(default)]
     pub captcha: Option<String>,
 }
@@ -142,6 +146,7 @@ pub async fn login(
         &req.username,
         &req.password,
         req.totp.as_deref(),
+        req.send_email,
         req.captcha.as_deref(),
         &ip,
         portal,
@@ -305,30 +310,94 @@ pub struct TotpCodeReq {
     pub code: String,
 }
 
-pub async fn totp_enable(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<TotpCodeReq>,
-) -> Res<Json<Value>> {
+pub async fn totp_enable(State(state): State<SharedState>, user: AuthUser, Json(req): Json<TotpCodeReq>) -> Res<Json<Value>> {
     accounts::totp_enable(&state.db, &user.username, &req.code)?;
     state.db.audit(&user.username, "totp_enabled", "")?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "recovery": second::first_recovery(&state.db, user.id)? })))
 }
 
+/// The password and a code of any kind, before a second step is taken away.
 #[derive(Deserialize)]
-pub struct TotpDisableReq {
+pub struct ProofReq {
     pub password: String,
     pub code: String,
 }
+fn proof(state: &SharedState, user: &AuthUser, r: &ProofReq) -> Res<crate::model::db::User> {
+    crate::view::accounts_api::confirm(state, user, &r.password)?;
+    let (u, _) = accounts::find(&state.db, &user.username)?;
+    let key = format!("proof:{}", user.id);
+    let guard = &state.sessions.guard;
+    let policy = guard.policy(&state.db);
+    if let Err(m) = guard.begin(&policy, &key) {
+        return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong codes. Try again in {m} min.")));
+    }
+    if second::check(state, &u, &r.code)?.is_none() {
+        guard.fail(&policy, &key);
+        return Err(AppError::bad("this code is not right, or it has expired"));
+    }
+    guard.clear(&key);
+    Ok(u)
+}
 
-pub async fn totp_disable(
-    State(state): State<SharedState>,
-    user: AuthUser,
-    Json(req): Json<TotpDisableReq>,
-) -> Res<Json<Value>> {
-    accounts::totp_disable(&state.db, &user.username, &req.password, &req.code)?;
+pub async fn totp_disable(State(state): State<SharedState>, user: AuthUser, Json(req): Json<ProofReq>) -> Res<Json<Value>> {
+    let u = proof(&state, &user, &req)?;
+    state.db.set_totp(u.id, None, false)?;
+    second::dropped_app(&state.db, u.id)?;
     state.db.audit(&user.username, "totp_disabled", "")?;
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn second_get(State(state): State<SharedState>, user: AuthUser) -> Res<Json<Value>> {
+    let (u, _) = accounts::find(&state.db, &user.username)?;
+    Ok(Json(second::status(&state, &u)?))
+}
+/// A code to the address that is already confirmed, to prove it is still you.
+pub async fn second_send(State(state): State<SharedState>, user: AuthUser) -> Res<Json<Value>> {
+    let (u, _) = accounts::find(&state.db, &user.username)?;
+    let s = state.db.second(u.id)?;
+    if !s.email_on {
+        return Err(AppError::bad("codes by email are not turned on"));
+    }
+    Ok(Json(json!({ "sent": second::send(&state, &u, &s.email).await? })))
+}
+
+#[derive(Deserialize)]
+pub struct EmailReq {
+    #[serde(default)]
+    pub password: String,
+    pub email: String,
+    #[serde(default)]
+    pub code: String,
+}
+pub async fn email_setup(State(state): State<SharedState>, user: AuthUser, Json(r): Json<EmailReq>) -> Res<Json<Value>> {
+    crate::view::accounts_api::confirm(&state, &user, &r.password)?;
+    let to = r.email.trim();
+    if !to.contains('@') || !crate::model::alerts::valid_email(to) {
+        return Err(AppError::bad("invalid email address"));
+    }
+    let (u, _) = accounts::find(&state.db, &user.username)?;
+    if state.db.second(u.id)?.email_on {
+        return Err(AppError::bad("codes by email are already on; turn them off first"));
+    }
+    Ok(Json(json!({ "sent": second::send(&state, &u, to).await? })))
+}
+pub async fn email_enable(State(state): State<SharedState>, user: AuthUser, Json(r): Json<EmailReq>) -> Res<Json<Value>> {
+    let (u, _) = accounts::find(&state.db, &user.username)?;
+    second::confirm_email(&state, &u, r.email.trim(), &r.code)?;
+    state.db.audit(&user.username, "second_email_on", &second::mask(r.email.trim()))?;
+    Ok(Json(json!({ "ok": true, "recovery": second::first_recovery(&state.db, u.id)? })))
+}
+pub async fn email_disable(State(state): State<SharedState>, user: AuthUser, Json(r): Json<ProofReq>) -> Res<Json<Value>> {
+    let u = proof(&state, &user, &r)?;
+    second::drop_email(&state.db, &u)?;
+    state.db.audit(&user.username, "second_email_off", "")?;
+    Ok(Json(json!({ "ok": true })))
+}
+pub async fn recovery_new(State(state): State<SharedState>, user: AuthUser, Json(r): Json<ProofReq>) -> Res<Json<Value>> {
+    let u = proof(&state, &user, &r)?;
+    let codes = second::new_recovery(&state.db, u.id)?;
+    state.db.audit(&user.username, "recovery_codes", "")?;
+    Ok(Json(json!({ "recovery": codes })))
 }
 
 fn qr_svg(data: &str) -> Res<String> {

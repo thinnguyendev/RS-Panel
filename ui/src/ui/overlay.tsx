@@ -74,7 +74,8 @@ export function Dialog({ title, meta, close, children, actions, size = 'normal',
   );
 }
 
-/** A form in a dialog: submits once, shows errors inline, closes on success. */
+/** A form in a dialog: submits once, shows errors inline, closes on success.
+ *  An error without a message keeps it open for a second step. */
 export function FormDialog({ title, submit, onSubmit, close, children, danger, size, disabled }: {
   title: ReactNode; submit: string; onSubmit: () => unknown; close: () => void; children: ReactNode; danger?: boolean; size?: 'small' | 'normal' | 'large'; disabled?: boolean;
 }) {
@@ -86,7 +87,7 @@ export function FormDialog({ title, submit, onSubmit, close, children, danger, s
       if (busy) return;
       setError(null);
       setBusy(true);
-      try { await onSubmit(); close(); } catch (err) { setError((err as Error).message); setBusy(false); }
+      try { await onSubmit(); close(); } catch (err) { setError((err as Error).message || null); setBusy(false); }
     }}>
       <Dialog title={title} close={close} size={size} sticky actions={<><Button kind="text" onClick={close}>Cancel</Button><Button type="submit" kind="filled" danger={danger} busy={busy} disabled={disabled}>{submit}</Button></>}>
         {error && <Banner tone="bad">{error}</Banner>}

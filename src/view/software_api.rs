@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::model::config::State as SharedState;
 use crate::model::err::Res;
-use crate::model::{node, software, wordpress};
+use crate::model::{node, software, tools, upkeep, wordpress};
 use crate::view::http::AuthUser;
 
 type J = Res<Json<Value>>;
@@ -28,6 +28,36 @@ pub struct SeriesQuery {
 
 pub async fn list(State(st): State<SharedState>, _u: AuthUser) -> J {
     Ok(Json(software::list(&st).await?))
+}
+
+#[derive(Deserialize)]
+pub struct SetupReq {
+    pub items: Vec<tools::Item>,
+}
+pub async fn setup(State(st): State<SharedState>, u: AuthUser, Json(r): Json<SetupReq>) -> J {
+    let job = tools::setup(&st, &u.username, &r.items).await?;
+    st.db.audit(&u.username, "software_install", &r.items.iter().map(|i| format!("{} {}", i.id, i.series).trim().to_string()).collect::<Vec<_>>().join(", "))?;
+    Ok(Json(json!({ "job": job })))
+}
+
+pub async fn upkeep_get(State(st): State<SharedState>, _u: AuthUser) -> J {
+    Ok(Json(upkeep::status(&st)))
+}
+pub async fn upkeep_put(State(st): State<SharedState>, u: AuthUser, Json(c): Json<upkeep::Care>) -> J {
+    upkeep::save(&st, &c).await?;
+    st.db.audit(&u.username, "log_care", if c.on { "on" } else { "off" })?;
+    ok()
+}
+pub async fn upkeep_rotate(State(st): State<SharedState>, u: AuthUser) -> J {
+    let out = upkeep::rotate(&st, true).await?;
+    st.db.audit(&u.username, "log_rotate", "")?;
+    Ok(Json(json!({ "output": out })))
+}
+/// Install what the panel itself is missing.
+pub async fn upkeep_core(State(st): State<SharedState>, u: AuthUser) -> J {
+    let job = crate::model::jobs::start(&st, "software", "Install what the panel needs", &u.username, &upkeep::core_script(&st)).await?;
+    st.db.audit(&u.username, "software_install", "core")?;
+    Ok(Json(json!({ "job": job })))
 }
 
 pub async fn php(_u: AuthUser) -> J {

@@ -19,11 +19,11 @@ export const NAV: { label: string; items: NavItem[] }[] = [
   { label: 'Server', items: [
     { path: '/terminal', label: 'Terminal', icon: 'terminal', words: 'shell console ssh' },
     { path: '/docker', perm: 'docker.view', label: 'Docker', icon: 'deployed_code', words: 'containers images compose apps volumes' },
-    { path: '/software', label: 'Software', icon: 'install_desktop', words: 'install upgrade version nginx apache php mysql mariadb postgresql redis docker wordpress node nvm config' },
+    { path: '/software', label: 'Software', icon: 'install_desktop', words: 'install upgrade version nginx apache php mysql mariadb postgresql redis docker wordpress node nvm config fail2ban ufw postfix rclone acme install apps' },
     { path: '/services', label: 'Services', icon: 'settings_backup_restore', words: 'systemd restart start stop' },
     { path: '/processes', label: 'Processes', icon: 'memory', words: 'kill top cpu' },
     { path: '/cron', label: 'Cron jobs', icon: 'schedule', words: 'scheduled tasks crontab' },
-    { path: '/logs', label: 'Logs', icon: 'receipt_long', words: 'journal syslog error access' },
+    { path: '/logs', label: 'Logs', icon: 'receipt_long', words: 'journal syslog error access rotate clean' },
     { path: '/system', label: 'System', icon: 'tune', words: 'updates packages reboot hostname swap disk clean' },
     { path: '/mail', label: 'Mail', icon: 'mail', words: 'postfix sendmail queue alias' },
   ] },
@@ -31,7 +31,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { path: '/firewall', label: 'Firewall', icon: 'shield', words: 'ufw ports rules block fail2ban brute force ddos rate limit protection' },
     { path: '/waf', label: 'WAF', icon: 'policy', words: 'web application firewall website protection bot crawler scraper env flood ddos rate limit ban traffic spike', hosting: true },
     { path: '/security', label: 'Security', icon: 'key', words: 'ssh keys fail2ban ports cve vulnerabilities' },
-    { path: '/alerts', label: 'Alerts', icon: 'notifications', words: 'thresholds webhook notifications' },
+    { path: '/alerts', label: 'Alerts', icon: 'notifications', words: 'thresholds webhook notifications channels telegram discord slack lark teams smtp email' },
   ] },
   { label: 'Panel', items: [
     { path: '/accounts', label: 'Accounts', icon: 'manage_accounts', words: 'users administrators sub account permissions transfer owner' },

@@ -1,6 +1,5 @@
 //! Alerting: periodic checks of the host and panel conditions, deduplicated
-//! into the `alerts` table, with optional notification through an HTTP webhook
-//! and/or email (via the local MTA). Configuration lives in the `settings`
+//! into the `alerts` table. New ones go to the channels in `notify`. Configuration lives in the `settings`
 //! table under the `alerts` key so it survives restarts without a config file
 //! edit.
 
@@ -11,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::model::config::State;
 use crate::model::err::Res;
+use crate::model::notify;
 
 const SETTINGS_KEY: &str = "alerts";
 #[allow(dead_code)]
@@ -282,7 +282,7 @@ pub async fn run_once(state: &State) -> Res<Value> {
             state.db.resolve_alert(&key)?;
             if cfg.notify_on_resolve {
                 let title = row["title"].as_str().unwrap_or("Alert").to_string();
-                let _ = notify(state, &cfg, &format!("Resolved: {title}"), &format!("{key} recovered"), "info").await;
+                let _ = notify::alert(state, &notify::Note { title: &format!("Resolved: {title}"), detail: &format!("{key} recovered"), severity: "info" }).await;
             }
         }
     }
@@ -305,8 +305,8 @@ pub async fn run_once(state: &State) -> Res<Value> {
         let title = row["title"].as_str().unwrap_or("Alert").to_string();
         let detail = row["detail"].as_str().unwrap_or("").to_string();
         let severity = row["severity"].as_str().unwrap_or("warning").to_string();
-        let delivered = notify(state, &cfg, &title, &detail, &severity).await;
-        if delivered || (cfg.webhook_url.is_empty() && cfg.email.is_empty()) {
+        let (wanted, got) = notify::alert(state, &notify::Note { title: &title, detail: &detail, severity: &severity }).await;
+        if got > 0 || wanted == 0 {
             state.db.mark_alert_notified(id)?;
         }
     }
@@ -315,52 +315,21 @@ pub async fn run_once(state: &State) -> Res<Value> {
     Ok(json!({ "enabled": true, "open": opened, "active": active_keys.len(), "new": newly }))
 }
 
-async fn notify(state: &State, cfg: &AlertSettings, title: &str, detail: &str, severity: &str) -> bool {
-    let mut sent = false;
-    if !cfg.webhook_url.is_empty() {
-        let body = json!({
-            "source": "rspanel",
-            "host": sysinfo::System::host_name().unwrap_or_default(),
-            "severity": severity,
-            "title": title,
-            "detail": detail,
-            "ts": chrono::Utc::now().to_rfc3339(),
-        });
-        if let Ok(resp) = state
-            .http
-            .post(&cfg.webhook_url)
-            .json(&body)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-        {
-            sent = resp.status().is_success();
-        }
-    }
-    if !cfg.email.is_empty() {
-        let ok = send_mail(
-            &cfg.email,
-            &format!("[RSPanel] {title}"),
-            &format!("{detail}\n\nHost: {}\nTime: {}\n", sysinfo::System::host_name().unwrap_or_default(), chrono::Utc::now().to_rfc3339()),
-        )
-        .await
-        .is_ok();
-        sent = sent || ok;
-    }
-    sent
-}
-
 /// Deliver a plain-text message through the host's local sendmail binary.
 /// Addresses are validated to a conservative character set before being
 /// passed to the argument array; no shell is involved.
 pub async fn send_mail(to: &str, subject: &str, body: &str) -> Res<()> {
+    send_mail_from("", to, subject, body).await
+}
+pub async fn send_mail_from(from: &str, to: &str, subject: &str, body: &str) -> Res<()> {
     let to = to.trim();
     if !valid_email(to) {
         return Err(crate::model::err::AppError::bad("invalid email address"));
     }
     let subject = subject.replace(['\r', '\n'], " ");
+    let sender = if from.is_empty() { String::new() } else { format!("From: RS Panel <{from}>\n") };
     let message = format!(
-        "To: {to}\nSubject: {subject}\nContent-Type: text/plain; charset=UTF-8\nAuto-Submitted: auto-generated\n\n{body}\n"
+        "{sender}To: {to}\nSubject: {subject}\nContent-Type: text/plain; charset=UTF-8\nAuto-Submitted: auto-generated\n\n{body}\n"
     );
     let out = crate::model::cmd::run_input("/usr/sbin/sendmail", &["-t", "-i", "-N", "never"], &message, Duration::from_secs(30)).await?;
     if !out.success {

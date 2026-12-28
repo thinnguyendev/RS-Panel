@@ -2,11 +2,12 @@ import { GET, POST, useApi } from '../api';
 import { fmtTime } from '../format';
 import { go } from '../router';
 import { Banner, Button, Dialog, Empty, Load, LogView, openDialog, Panel, Table, Tag, Two } from '../ui';
+import { InstallButton } from '../ui/apps';
 import { CertTag, type Site } from './sites';
 import { issueCert, uploadCert } from './site';
 
 export default function Ssl() {
-  const q = useApi<{ sites: Site[]; acme: any[] }>('ssl');
+  const q = useApi<{ sites: Site[]; acme: any[]; acme_installed: boolean }>('ssl');
   return (
     <>
       <Panel title="Website certificates" actions={<Button icon="refresh" onClick={async () => {
@@ -17,7 +18,7 @@ export default function Ssl() {
         <Load q={q}>{(d) => (
           <Table rows={d.sites} id={(s) => s.name} sort={[1, 1]} onOpen={(s) => go(`/site/${encodeURIComponent(s.name)}`, { tab: 'ssl' })} empty={<Empty icon="verified_user" title="No websites yet" />}
             columns={[
-              { head: 'Domain', sort: (s) => s.name, cell: (s) => <Two a={s.name} b={s.status?.cert_error} /> },
+              { head: 'Domain', sort: (s) => s.name, cell: (s) => <Two a={s.name} b={(s as any).failed ? <span title={(s as any).failed.error}>Last try failed: {(s as any).failed.error}</span> : s.status?.cert_error} /> },
               { head: 'Valid for', sort: (s) => (s.ssl ? s.status?.cert?.days_left ?? -1 : 1e6), cell: (s) => <CertTag site={s} /> },
               { head: 'Issuer', grow: true, cell: (s) => s.status?.cert?.issuer },
               { head: 'Expires', cell: (s) => s.status?.cert && fmtTime(s.status.cert.expires) },
@@ -28,6 +29,7 @@ export default function Ssl() {
             ]} />
         )}</Load>
       </Panel>
+      {q.data && !q.data.acme_installed && <Banner tone="warn" action={<InstallButton id="acme" kind="text" />}>acme.sh is not installed, so certificates cannot be issued or renewed.</Banner>}
       <Panel title="acme.sh registry" meta="Certificates that renew automatically">
         <Load q={q}>{(d) => <Table rows={d.acme} id={(a) => a.domain + a.key_length} empty={<Empty title="No entries">Issued certificates appear here and renew on their own.</Empty>} columns={[
           { head: 'Domain', grow: true, cell: (a) => a.domain },

@@ -48,6 +48,9 @@ export function fmtShort(v: When): string {
 export const fmtClock = (v: When) => { const ms = toMs(v); return ms === null ? '—' : fmt({ hour: '2-digit', minute: '2-digit' })(ms); };
 export const fmtDay = (v: When) => { const ms = toMs(v); return ms === null ? '—' : fmt({ day: '2-digit', month: 'short' })(ms); };
 
+export const fmtMonth = (v: When) => { const ms = toMs(v); return ms === null ? '—' : fmt({ month: 'short', year: 'numeric' })(ms); };
+/** A calendar date such as 2026-12-28, without any time zone. */
+export const fmtDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 export function fmtAgo(v: When): string {
   const ms = toMs(v);
   if (ms === null) return 'never';

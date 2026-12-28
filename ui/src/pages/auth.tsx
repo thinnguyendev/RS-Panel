@@ -6,7 +6,8 @@ import { FrameCaptcha, PictureCaptcha, type CaptchaInfo } from '../ui/captcha';
 
 export default function Auth({ setup, hostname, captcha, passkeys, done }: { setup: boolean; hostname?: string; captcha?: CaptchaInfo | null; passkeys?: boolean; done: () => Promise<unknown> }) {
   const f = useForm({ username: '', password: '', repeat: '', totp: '' });
-  const [needCode, setNeedCode] = useState(false);
+  const [methods, setMethods] = useState<string[] | null>(null);
+  const [sent, setSent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [asked, setAsked] = useState(captcha ?? null);
@@ -16,7 +17,7 @@ export default function Auth({ setup, hostname, captcha, passkeys, done }: { set
   const [checking, setChecking] = useState(false);
   const wanted = !setup && !passed ? asked : null;
 
-  const submit = async (token?: string) => {
+  const submit = async (token?: string, mail?: boolean) => {
     setError(null);
     if (setup && f.v.password !== f.v.repeat) return setError('The two passwords do not match.');
     if (wanted && wanted.provider !== 'simple' && !token) return setChecking(true);
@@ -25,13 +26,18 @@ export default function Auth({ setup, hostname, captcha, passkeys, done }: { set
     try {
       const { username, password, totp } = f.v;
       if (setup) await POST('auth/bootstrap', { username: username.trim(), password });
-      else await POST('auth/login', { username: username.trim(), password, totp: needCode ? totp.replace(/\s/g, '') : undefined, captcha: token ?? (wanted ? picture : undefined) });
+      else await POST('auth/login', { username: username.trim(), password, totp: methods && !mail ? totp.trim() : undefined, send_email: mail || undefined, captcha: token ?? (wanted ? picture : undefined) });
       await done();
     } catch (e) {
       const { message } = e as ApiError;
       // The answer is spent, and the captcha may appear or go away after a failure.
       setRound((n) => n + 1);
-      if (message === 'totp_required') { setNeedCode(true); setPassed(true); } else {
+      if (message.startsWith('second_required:')) {
+        const list = message.slice(16).split(',');
+        setMethods(list); setPassed(true);
+        // With email alone there is nothing to choose.
+        if (list.length === 1 && list[0] === 'email' && !sent) return void submit(undefined, true);
+      } else if (message.startsWith('email_sent:')) { setSent(message.slice(11)); setPassed(true); } else {
         if (message === 'captcha_required') setPassed(false);
         setError(message === 'captcha_required' ? 'Complete the captcha to sign in.' : message);
         if (!setup) await GET('auth/status').then((s) => setAsked(s.captcha ?? null)).catch(() => {});
@@ -56,7 +62,8 @@ export default function Auth({ setup, hostname, captcha, passkeys, done }: { set
         <TextField label="Username" {...f.bind('username')} autoComplete="username" autoFocus required />
         <TextField label="Password" type="password" {...f.bind('password')} autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 10 : undefined} hint={setup ? 'At least 10 characters.' : undefined} required />
         {setup && <TextField label="Repeat password" type="password" {...f.bind('repeat')} autoComplete="new-password" required />}
-        {needCode && <TextField label="Authenticator code" mono {...f.bind('totp')} inputMode="numeric" autoComplete="one-time-code" maxLength={7} autoFocus required hint="6 digits from your authenticator app." />}
+        {methods && <TextField label="Code" mono {...f.bind('totp')} autoComplete="one-time-code" maxLength={14} autoFocus required hint={sent ? `Sent to ${sent}. It works for 10 minutes.` : methods.includes('app') ? '6 digits from your authenticator app, or a recovery code.' : 'From the email, or a recovery code.'} />}
+        {methods?.includes('email') && <Button icon="mail" onClick={() => submit(undefined, true)}>{sent ? 'Send another code' : 'Send me a code by email'}</Button>}
         {wanted?.provider === 'simple' && <PictureCaptcha round={round} onChange={setPicture} />}
         <Button type="submit" kind="filled" busy={busy}>{setup ? 'Create account' : 'Sign in'}</Button>
         {!setup && passkeys && passkeysWork() && <Button icon="fingerprint" onClick={async () => {

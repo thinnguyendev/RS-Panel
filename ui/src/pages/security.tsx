@@ -3,6 +3,7 @@ import { api, enc, POST, useApi } from '../api';
 import { fmtNum, fmtShort, hostMs, plural } from '../format';
 import { go, useQueryState } from '../router';
 import { Banner, Button, confirm, Empty, Facts, FormDialog, Icon, Load, openDialog, Panel, Select, Stats, Status, Table, Tabs, Tag, TextArea, TextField, toast, Two, useForm } from '../ui';
+import { NeedsApp } from '../ui/apps';
 import { Bars } from '../ui/chart';
 import { Vulnerabilities } from './vulnerabilities';
 
@@ -66,7 +67,8 @@ function Fail2ban() {
   const q = useApi('security/fail2ban', 20_000);
   return (
     <Load q={q}>{(d: any) => {
-      if (!d.available) return <Empty icon="block" title="Fail2Ban is not running">{d.error || 'Install the fail2ban package to block repeated failed sign-ins.'}</Empty>;
+      if (!d.available && !d.installed) return <NeedsApp id="fail2ban" name="Fail2Ban" icon="block">Blocks addresses that keep guessing passwords for SSH, the panel and websites.</NeedsApp>;
+      if (!d.available) return <Empty icon="block" title="Fail2Ban is not running">{d.error || 'Start it under Services.'}</Empty>;
       const banned = d.jails.flatMap((j: any) => (j.banned_ips ?? []).map((ip: string) => ({ ip, jail: j.name })));
       return (
         <div className="cols">

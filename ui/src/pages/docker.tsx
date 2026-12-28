@@ -3,6 +3,7 @@ import { useSession } from '../app';
 import { fmtAgo, fmtBytes, fmtPct, plural } from '../format';
 import { useQueryState } from '../router';
 import { Button, confirm, Dialog, Empty, Facts, FormDialog, Load, LogView, openDialog, Panel, Search, Status, Table, Tabs, Tag, TextField, toast, Two, useForm, type Tone } from '../ui';
+import { NeedsApp } from '../ui/apps';
 import { handBack, openEditor, openLog, startJob } from '../ui/shared';
 
 const TONE: Record<string, Tone> = { running: 'ok', exited: 'neutral', created: 'neutral', paused: 'warn', restarting: 'warn', dead: 'bad' };
@@ -105,7 +106,7 @@ type Tab = 'containers' | 'apps' | 'images' | 'volumes' | 'networks';
 export default function Docker() {
   const { health } = useSession();
   const [tab, setTab] = useQueryState<Tab>('tab', 'containers');
-  if (!health.docker) return <Empty icon="deployed_code" title="Docker is not available">Install Docker or start its service, then reload this page.</Empty>;
+  if (!health.docker) return <NeedsApp id="docker" name="Docker" icon="deployed_code" title="Docker is not available">It is not installed, or its service is stopped.</NeedsApp>;
   return (
     <>
       <Tabs value={tab} onChange={setTab} items={[{ id: 'containers', label: 'Containers' }, { id: 'apps', label: 'Compose apps' }, ...(isMember() ? [] : [{ id: 'images' as const, label: 'Images' }, { id: 'volumes' as const, label: 'Volumes' }, { id: 'networks' as const, label: 'Networks' }])]} />

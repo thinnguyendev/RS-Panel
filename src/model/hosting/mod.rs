@@ -366,7 +366,7 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
 
     // HTTP -> HTTPS redirect server, with ACME challenge passthrough.
     if site.ssl && site.ssl_mode != "none" {
-        out.push_str("server {\n    listen 80;\n");
+        out.push_str("server {\n    listen 80;\n    listen [::]:80;\n");
         out.push_str(&format!("    server_name {server_names};\n"));
         out.push_str("    location ^~ /.well-known/acme-challenge/ {\n        root ");
         out.push_str(&acme);
@@ -614,8 +614,7 @@ pub fn disown_imported(content: &str) -> String {
 pub async fn apply_owner(state: &State, site: &Site) -> Res<()> {
     if site.managed {
         write_vhost(state, site).await?;
-        let shared = crate::model::access::owner(state, "site", &site.name).is_some();
-        let root = if shared { crate::model::pages::acme_root(state).to_string_lossy().to_string() } else { site.root.clone() };
+        let root = crate::model::pages::acme_root(state).to_string_lossy().to_string();
         crate::model::ssl::set_webroot(state, &site.name, &root);
         return Ok(());
     }
@@ -719,7 +718,7 @@ pub async fn write_vhost(state: &State, site: &Site) -> Res<()> {
     } else {
         validate_site_input(site)?;
     }
-    let mut content = render_vhost(state, site)?;
+    let mut content = crate::model::ssl::answer(state, &render_vhost(state, site)?);
     if site.state == "active" {
         content = crate::model::waf::protect(state, &site.name, &content);
     }
@@ -928,6 +927,7 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<V
     let _ = tokio::fs::remove_file(state_dir(state).join(format!("{name}.html"))).await;
     remove_vhost(state, &name).await?;
     crate::model::waf::forget(state, &name);
+    crate::model::analytics::forget(state, &name);
     // Only delete certificate files for sites whose certificate directory is
     // owned by this panel entry; imported sites often share/renew their certs
     // externally, so those are left in place.

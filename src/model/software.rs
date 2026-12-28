@@ -416,7 +416,7 @@ pub async fn list(state: &State) -> Res<Value> {
             "series": all_series[i].iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
         }));
     }
-    Ok(json!({ "os": os.name, "arch": os.arch, "supported": supported, "products": out, "websites": state.cfg.hosting.as_ref().is_some_and(|h| Path::new(&h.nginx_bin).exists()) }))
+    Ok(json!({ "os": os.name, "arch": os.arch, "supported": supported, "products": out, "tools": crate::model::tools::list(state), "websites": state.cfg.hosting.as_ref().is_some_and(|h| Path::new(&h.nginx_bin).exists()) }))
 }
 
 fn pg_port(series: &str) -> Option<String> {
@@ -520,7 +520,18 @@ fn own_packages(id: &str, sr: &str) -> String {
     }
 }
 
+/// A body with the helpers it may use, for a job of its own.
+pub fn wrap(body: &str) -> String {
+    format!("{}{LIB}\n{body}\necho Done", crate::model::host::APT)
+}
+
 pub async fn change(state: &State, user: &str, id: &str, r: &ChangeReq) -> Res<Job> {
+    let (title, body) = plan(state, id, r).await?;
+    jobs::start(state, "software", &title, user, &wrap(&body)).await
+}
+
+/// Title and shell of one change.
+pub async fn plan(state: &State, id: &str, r: &ChangeReq) -> Res<(String, String)> {
     let p = product(id)?;
     let all = list(state).await?;
     let info = all["products"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap();
@@ -629,7 +640,7 @@ pub async fn change(state: &State, user: &str, id: &str, r: &ChangeReq) -> Res<J
         }
         _ => return Err(AppError::bad("unknown action")),
     };
-    jobs::start(state, "software", &title, user, &format!("{}{LIB}\n{body}\necho Done", crate::model::host::APT)).await
+    Ok((title, body))
 }
 
 fn label_series(p: &Product, s: &str) -> String {
@@ -693,7 +704,7 @@ fn install_script(state: &State, id: &str, sr: &str, allow: &str, current: &str)
 }
 
 /// acme.sh issues the certificates of websites.
-fn install_acme(state: &State) -> &'static str {
+pub fn install_acme(state: &State) -> &'static str {
     let bin = state.cfg.hosting.as_ref().map_or("/root/.acme.sh/acme.sh", |h| h.acme_bin.as_str());
     if bin != "/root/.acme.sh/acme.sh" || Path::new(bin).exists() {
         return "";

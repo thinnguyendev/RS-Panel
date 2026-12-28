@@ -143,6 +143,12 @@ impl Db {
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 PRIMARY KEY (kind, name)
             );
+            CREATE TABLE IF NOT EXISTS second_step (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                email TEXT NOT NULL,
+                email_on INTEGER NOT NULL,
+                codes TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS passkeys (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -291,6 +297,32 @@ impl Db {
             params![secret, enabled as i64, user_id],
         )?;
         Ok(())
+    }
+
+    pub fn second(&self, user_id: i64) -> Res<Second> {
+        let c = self.conn.lock().unwrap();
+        let r = c.query_row("SELECT email, email_on, codes FROM second_step WHERE user_id=?", [user_id], |r| {
+            Ok(Second { email: r.get(0)?, email_on: r.get(1)?, codes: r.get::<_, String>(2)?.split_whitespace().map(str::to_string).collect() })
+        }).optional()?;
+        Ok(r.unwrap_or_default())
+    }
+    pub fn set_second(&self, user_id: i64, s: &Second) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("INSERT OR REPLACE INTO second_step(user_id, email, email_on, codes) VALUES (?,?,?,?)", params![user_id, s.email, s.email_on, s.codes.join(" ")])?;
+        Ok(())
+    }
+    /// Cross out a recovery code. One lock over both steps, so two sign-ins
+    /// at the same moment cannot use the same code.
+    pub fn use_recovery(&self, user_id: i64, hash: &str) -> Res<bool> {
+        let c = self.conn.lock().unwrap();
+        let old: Option<String> = c.query_row("SELECT codes FROM second_step WHERE user_id=?", [user_id], |r| r.get(0)).optional()?;
+        let old = old.unwrap_or_default();
+        let left: Vec<&str> = old.split_whitespace().filter(|h| *h != hash).collect();
+        if left.len() == old.split_whitespace().count() {
+            return Ok(false);
+        }
+        c.execute("UPDATE second_step SET codes=? WHERE user_id=?", params![left.join(" "), user_id])?;
+        Ok(true)
     }
 
     pub fn update_password(&self, user_id: i64, hash: &str) -> Res<()> {
@@ -717,6 +749,15 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Second steps of a sign-in besides the authenticator app. The recovery
+/// codes are stored as hashes.
+#[derive(Debug, Clone, Default)]
+pub struct Second {
+    pub email: String,
+    pub email_on: bool,
+    pub codes: Vec<String>,
 }
 
 /// What an administrator allows a sub account, stored as JSON.

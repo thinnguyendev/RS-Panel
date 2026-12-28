@@ -263,7 +263,7 @@ pub async fn fail2ban() -> Res<Value> {
         return Ok(json!({ "available": false }));
     };
     if !o.success {
-        return Ok(json!({ "available": false, "error": o.error_text() }));
+        return Ok(json!({ "available": false, "installed": true, "error": o.error_text() }));
     }
     let jails_line = o
         .stdout
