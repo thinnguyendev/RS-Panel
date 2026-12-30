@@ -44,8 +44,13 @@ enum TermIn {
     Resize(u16, u16),
 }
 
-/// PTY-backed shell over WebSocket.
-pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, full_root: bool) {
+/// One word for a shell, whatever the folder is called.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// PTY-backed shell over WebSocket, started in `dir` when one is given.
+pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, full_root: bool, dir: Option<String>) {
     let pty_system = native_pty_system();
     let pair = match pty_system.openpty(PtySize {
         rows: 24,
@@ -64,7 +69,9 @@ pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, f
     let mut cmd = if full_root {
         // A transient unit is not bound by the panel's own sandbox.
         let mut c = CommandBuilder::new("systemd-run");
-        c.args(["--quiet", "--collect", "--wait", "--pty", "--setenv=TERM=xterm-256color", "--setenv=HOME=/root", "--working-directory=/root", "/bin/bash", "-l"]);
+        c.args(["--quiet", "--collect", "--wait", "--pty", "--setenv=TERM=xterm-256color", "--setenv=HOME=/root"]);
+        c.arg(format!("--working-directory={}", dir.as_deref().unwrap_or("/root")));
+        c.args(["/bin/bash", "-l"]);
         c
     } else if let Some(user) = terminal_user.as_deref() {
         if valid_unix_user(user) && unsafe { libc::geteuid() } == 0 {
@@ -72,6 +79,11 @@ pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, f
             let mut c = CommandBuilder::new("runuser");
             c.arg("-l");
             c.arg(user);
+            if let Some(d) = &dir {
+                // Without access the shell says so and stays in the home folder.
+                c.arg("--session-command");
+                c.arg(format!("cd {}; exec \"$SHELL\" -l", quoted(d)));
+            }
             c
         } else {
             CommandBuilder::new_default_prog()
@@ -80,6 +92,9 @@ pub async fn ws_terminal(mut socket: WebSocket, terminal_user: Option<String>, f
         CommandBuilder::new_default_prog()
     };
     cmd.env("TERM", "xterm-256color");
+    if let (false, Some(d)) = (full_root, &dir) {
+        cmd.cwd(d);
+    }
     let mut child = match pair.slave.spawn_command(cmd) {
         Ok(c) => c,
         Err(e) => {
@@ -217,4 +232,15 @@ fn valid_unix_user(u: &str) -> bool {
         && !u.starts_with('-')
         && u.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn folder_names_are_one_word() {
+        for name in ["plain", "it's; $(id) `id` \"x\" $HOME", "-n", "a\nb"] {
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", super::quoted(&format!("/{name}")))).output().unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("/{name}"));
+        }
+    }
 }

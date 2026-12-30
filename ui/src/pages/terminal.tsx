@@ -2,9 +2,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { wsUrl } from '../api';
-import { setLeaveGuard } from '../router';
-import { Button, confirm, Status } from '../ui';
+import { enc, wsUrl } from '../api';
+import { href, setLeaveGuard, useRoute } from '../router';
+import { Button, confirm, Icon, Status } from '../ui';
 
 const KEYS: [string, string][] = [['Esc', '\x1b'], ['Tab', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['^C', '\x03'], ['|', '|'], ['/', '/'], ['-', '-'], ['~', '~']];
 
@@ -17,6 +17,9 @@ export default function Terminal() {
   const [state, setState] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [session, setSession] = useState(0);
   const typed = useRef(false);
+  // Taken once: another link to this page must not end a running shell.
+  const query = useRoute().query;
+  const [dir] = useState(() => query.get('dir'));
 
   const send = useCallback((s: string) => { if (ws.current?.readyState === 1) ws.current.send(s); }, []);
   const setCtrl = (v: boolean) => { ctrl.current = v; setCtrlOn(v); };
@@ -31,7 +34,7 @@ export default function Terminal() {
     t.loadAddon(fit);
     t.open(box.current!);
     term.current = t;
-    const s = new WebSocket(wsUrl('terminal'));
+    const s = new WebSocket(wsUrl(dir === null ? 'terminal' : `terminal?dir=${enc(dir)}`));
     s.binaryType = 'arraybuffer';
     ws.current = s;
     const resize = () => { try { fit.fit(); } catch { return; } if (s.readyState === 1) s.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows })); };
@@ -60,7 +63,7 @@ export default function Terminal() {
     <section className="panel fill-panel">
       <header className="panel-head">
         <Status tone={state === 'open' ? 'ok' : state === 'closed' ? 'bad' : 'neutral'}>{state === 'open' ? 'Connected' : state === 'closed' ? 'Disconnected' : 'Connecting…'}</Status>
-        <span className="grow" />
+        {dir === null ? <span className="grow" /> : <a className="term-dir grow" href={href('/files', dir ? { path: dir } : undefined)} title="Back to this folder in Files"><Icon name="folder" /><span className="clip mono">{dir || 'Top folder'}</span></a>}
         <Button icon="restart_alt" kind={state === 'closed' ? 'filled' : 'text'} onClick={() => setSession(session + 1)}>{state === 'closed' ? 'Reconnect' : 'New session'}</Button>
       </header>
       <div className="grow" style={{ overflow: 'hidden' }}><div className="term" ref={box} /></div>

@@ -112,6 +112,7 @@ kbd { font: 500 11px/16px var(--md-ref-typeface-plain); padding: 1px 6px; border
 .fill-panel > .grow { min-block-size: 0; overflow: auto; }
 .fill-panel .log { max-block-size: none; block-size: 100%; }
 .term { block-size: 100%; padding: 6px 0 0 8px; background: var(--term-bg); }
+.term-dir { display: flex; align-items: center; gap: 6px; min-inline-size: 0; color: inherit; }
 .keys { display: none; gap: 4px; padding: 4px; overflow-x: auto; border-block-start: var(--hairline); }
 .keys button { flex: 1 0 40px; min-block-size: 40px; text-align: center; border-radius: var(--md-sys-shape-corner-small); background: var(--md-sys-color-surface-container-high); font: 500 13px/16px var(--mono); }
 .keys button[aria-pressed='true'] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
