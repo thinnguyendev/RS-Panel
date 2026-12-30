@@ -59,6 +59,15 @@ pub fn root(state: &State) -> String {
     state.cfg.files_root.clone()
 }
 
+/// Full path of an existing folder that the file manager shows.
+pub fn folder(state: &State, rel: &str) -> Res<String> {
+    let p = resolve(&Fs::for_request(state)?, rel)?.1;
+    if !p.is_dir() {
+        return Err(AppError::bad("this folder does not exist"));
+    }
+    p.into_os_string().into_string().map_err(|_| AppError::bad("the name of this folder cannot be used here"))
+}
+
 /// Where a website's folder is in the file manager, when it can be opened there.
 pub fn folder_of(fs: &Fs, name: &str, root: &str) -> Option<String> {
     if let Some(m) = &fs.mounts {

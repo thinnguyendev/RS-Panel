@@ -3,6 +3,7 @@
 //! The address comes from the user, so the panel must not become a way into
 //! the server's own network: names are resolved here, private addresses are
 //! refused at the moment of connecting, and every redirect is checked again.
+//! Links of public Google Drive files are turned into the file itself.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,6 +71,40 @@ fn check_url(state: &State, u: &Url) -> Result<(), &'static str> {
         Ok(ip) if !reachable(state, ip) => Err("this address points into a private network"),
         _ => Ok(()),
     }
+}
+
+/// The direct address behind a sharing link of Google Drive, Docs, Sheets or
+/// Slides. None when it is an ordinary address.
+fn google(u: &Url) -> Result<Option<Url>, &'static str> {
+    let host = u.host_str().unwrap_or("");
+    if !matches!(host, "drive.google.com" | "docs.google.com" | "drive.usercontent.google.com") {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = u.path_segments().map(|s| s.collect()).unwrap_or_default();
+    let query = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    if parts.contains(&"folders") || parts.contains(&"folderview") {
+        return Err("this is a Google Drive folder; open it and copy the link of one file");
+    }
+    let id = parts.iter().position(|p| *p == "d").and_then(|i| parts.get(i + 1)).map(|s| s.to_string()).or_else(|| query("id"));
+    let Some(id) = id.filter(|i| (10..=200).contains(&i.len()) && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) else {
+        return Ok(None);
+    };
+    // Google's own documents have no file of their own; they are exported.
+    let export = |kind: &str, format: &str| Url::parse_with_params(&format!("https://docs.google.com/{kind}/d/{id}/export"), [("format", format)]);
+    let mut to = match parts.iter().find(|p| matches!(**p, "document" | "spreadsheets" | "presentation" | "forms" | "drawings")) {
+        Some(&"document") => export("document", "docx"),
+        Some(&"spreadsheets") => export("spreadsheets", "xlsx"),
+        Some(&"presentation") => export("presentation", "pptx"),
+        Some(_) => return Err("Google forms and drawings cannot be downloaded as a file"),
+        // confirm=t: large files otherwise answer with a page about the virus scan.
+        None => Url::parse_with_params("https://drive.usercontent.google.com/download", [("id", id.as_str()), ("export", "download"), ("confirm", "t")]),
+    }
+    .map_err(|_| "enter a full address")?;
+    // Older files need the key that is part of their sharing link.
+    if let Some(k) = query("resourcekey") {
+        to.query_pairs_mut().append_pair("resourcekey", &k);
+    }
+    Ok(Some(to))
 }
 
 fn reason(e: &reqwest::Error) -> String {
@@ -140,6 +175,9 @@ pub async fn start(state: &State, url: &str, dir: &str, name: &str) -> Res<Value
     }
     let url = Url::parse(url.trim()).map_err(|_| AppError::bad("enter a full address such as https://example.com/file.zip"))?;
     check_url(state, &url).map_err(AppError::bad)?;
+    let shared = google(&url).map_err(AppError::bad)?;
+    let from_google = shared.is_some();
+    let url = shared.unwrap_or(url);
     if TASKS.lock().unwrap().iter().filter(|t| t.owner == owner && t.result.lock().unwrap().is_none()).count() >= PARALLEL {
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("wait until one of the {PARALLEL} running downloads is finished")));
     }
@@ -164,6 +202,14 @@ pub async fn start(state: &State, url: &str, dir: &str, name: &str) -> Res<Value
         .await
         .map_err(|_| refused("the other server did not answer in time".into()))?
         .map_err(|e| refused(reason(&e)))?;
+    // Google answers with a web page (sign-in, not found, limit) instead of the file.
+    if from_google && !(res.status().is_success() && res.headers().contains_key("content-disposition")) {
+        return Err(refused(match res.status().as_u16() {
+            429 | 500.. => format!("Google answered {}; try again later", res.status()),
+            200 if res.url().host_str() != Some("accounts.google.com") => "Google did not hand out the file; its download limit may be reached, or the owner turned downloads off".into(),
+            _ => "the file does not exist or is not public. In Google Drive choose Share, then \"Anyone with the link\"".into(),
+        }));
+    }
     if !res.status().is_success() {
         return Err(refused(format!("the other server answered {}", res.status())));
     }
@@ -268,6 +314,23 @@ pub fn remove(id: u64) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_links_become_files() {
+        let g = |s: &str| google(&Url::parse(s).unwrap()).map(|u| u.map(|u| u.to_string()));
+        let id = "1l_5RK28JRL19wpT22B-DY9We3TVXnnQQ";
+        let file = format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
+        for s in [format!("https://drive.google.com/file/d/{id}/view?usp=sharing"), format!("https://drive.google.com/file/u/0/d/{id}/edit"), format!("https://drive.google.com/open?id={id}"), format!("https://drive.google.com/uc?export=download&id={id}")] {
+            assert_eq!(g(&s).unwrap().as_deref(), Some(file.as_str()), "{s}");
+        }
+        assert_eq!(g(&format!("https://drive.google.com/file/d/{id}/view?resourcekey=0-ab")).unwrap(), Some(format!("{file}&resourcekey=0-ab")));
+        assert_eq!(g(&format!("https://docs.google.com/spreadsheets/d/{id}/edit#gid=0")).unwrap(), Some(format!("https://docs.google.com/spreadsheets/d/{id}/export?format=xlsx")));
+        assert!(g(&format!("https://drive.google.com/drive/folders/{id}")).is_err());
+        assert!(g(&format!("https://docs.google.com/forms/d/{id}/edit")).is_err());
+        // Nothing but a plain id gets into the new address, and other hosts stay as they are.
+        assert_eq!(g("https://drive.google.com/file/d/..%2F..%2Fx/view").unwrap(), None);
+        assert_eq!(g(&format!("https://drive.google.com.example.com/file/d/{id}/view")).unwrap(), None);
+    }
 
     #[test]
     fn names_stay_inside_the_folder() {

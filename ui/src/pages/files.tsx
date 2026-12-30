@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiUrl, can, DEL, enc, isMember, GET, POST, useApi } from '../api';
 import { baseName, dirName, fmtBytes, fmtShort, plural } from '../format';
-import { useQueryState } from '../router';
+import { go, useQueryState } from '../router';
 import { Banner, Button, Checkbox, confirm, Empty, FormDialog, Icon, IconButton, Load, MenuButton, Meter, openDialog, Panel, Search, Table, Tag, TextField, toast, useForm, type RowAction } from '../ui';
 import { openEditor } from '../ui/shared';
 
@@ -38,12 +38,12 @@ interface Fetching { id: number; path: string; host: string; total: number | nul
 function Download({ dir, root, close, started }: { dir: string; root: string; close: () => void; started: () => void }) {
   const f = useForm({ url: '', name: '' });
   return (
-    <FormDialog title="Download from a URL" submit="Download" close={close} onSubmit={async () => {
+    <FormDialog title="Download from a link" submit="Download" close={close} onSubmit={async () => {
       const r = await POST('files/fetch', { url: f.v.url.trim(), name: f.v.name.trim(), path: dir });
       toast(`Downloading ${baseName(r.path)}`);
       started();
     }}>
-      <TextField label="Address" mono required autoFocus type="url" placeholder="https://example.com/archive.zip" {...f.bind('url')} />
+      <TextField label="Address" mono required autoFocus type="url" placeholder="https://example.com/archive.zip" hint="A direct address, or the sharing link of a public Google Drive file. Google Docs, Sheets and Slides arrive as Office files." {...f.bind('url')} />
       <TextField label="Save as (optional)" mono hint={`Into ${[root, dir].filter(Boolean).join('/') || '/'}. The server downloads it, so you can close this page.`} {...f.bind('name')} />
     </FormDialog>
   );
@@ -72,6 +72,7 @@ export default function Files() {
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const open = (p: string) => { setCwd(p); setPicked(new Set()); setFind(''); };
+  const terminal = (dir: string) => go('/terminal', { dir });
   const join = (n: string) => (cwd ? `${cwd}/${n}` : n);
   const done = async (msg: string) => { toast(msg); setPicked(new Set()); await q.reload(); };
   const root = q.data?.root ?? '';
@@ -135,11 +136,12 @@ export default function Files() {
             {parts.map((p, i) => <span className="row" style={{ gap: 0 }} key={i}><Icon name="chevron_right" /><button type="button" onClick={() => open(parts.slice(0, i + 1).join('/'))}>{p}</button></span>)}
           </nav>
           <Search value={find} onChange={setFind} />
+          {!isMember() && <IconButton icon="terminal" label="Open terminal here" onClick={() => terminal(cwd)} />}
           <IconButton icon="refresh" label="Refresh" onClick={q.reload} />
           {can('files.edit') && <><MenuButton label="New" icon="add" items={[
             { label: 'New file', icon: 'description', onClick: () => prompt({ title: 'New file', label: 'Name', value: '', hint: 'Use slashes to create it in a subfolder.', submit: 'Create', run: async (n) => { await POST('files/write', { path: join(n), content: '', create_only: true }); await q.reload(); await edit(join(n)); } }) },
             { label: 'New folder', icon: 'folder', onClick: () => prompt({ title: 'New folder', label: 'Name', value: '', submit: 'Create', run: async (n) => { await POST('files/mkdir', { path: join(n) }); await done('Folder created'); } }) },
-            { label: 'Download from a URL', icon: 'link', onClick: () => { openDialog((close) => <Download dir={cwd} root={root} close={close} started={() => { void dl.reload(); void q.reload(); }} />); } },
+            { label: 'Download from a link or Google Drive', icon: 'link', onClick: () => { openDialog((close) => <Download dir={cwd} root={root} close={close} started={() => { void dl.reload(); void q.reload(); }} />); } },
           ]} />
           <Button icon="upload" kind="filled" busy={progress !== null} onClick={() => input.current?.click()}>{progress === null ? 'Upload' : `${Math.round(progress * 100)}%`}</Button>
           <input ref={input} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void upload(f); }} /></>}
@@ -159,6 +161,7 @@ export default function Files() {
               { head: 'Mode', cell: (e) => <span className="mono">{(e.mode & 0o7777).toString(8)}</span> },
             ]}
             actions={(e) => [
+              e.is_dir && !isMember() && { label: 'Open terminal here', icon: 'terminal', onClick: () => terminal(e.path) },
               !e.is_dir && { label: 'Download', icon: 'download', main: true, download: true, href: apiUrl(`files/download?path=${enc(e.path)}`) },
               !e.is_dir && { label: 'Edit', icon: 'edit', onClick: () => edit(e.path) },
               ...(!can('files.edit') ? [] : ([ARCHIVE.test(e.name) && { label: 'Extract', icon: 'unarchive', onClick: () => prompt({ title: `Extract ${e.name}`, label: 'Into folder', value: e.path.replace(ARCHIVE, ''), submit: 'Extract', run: async (dest) => { await POST('files/extract', { path: e.path, dest }); await done('Extracted'); } }) },

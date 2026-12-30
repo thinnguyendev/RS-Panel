@@ -1006,13 +1006,24 @@ pub async fn ws_metrics(State(state): State<SharedState>, headers: HeaderMap, ws
     }
 }
 
-pub async fn ws_terminal(State(state): State<SharedState>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+#[derive(Deserialize)]
+pub struct TermQuery {
+    /// Folder to start in, as the file manager names it.
+    dir: Option<String>,
+}
+
+pub async fn ws_terminal(State(state): State<SharedState>, headers: HeaderMap, Query(q): Query<TermQuery>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
     let who = match ws_admin(&state, &headers) {
         Ok(u) => u,
         Err(r) => return r,
     };
     let root = crate::model::rootmode::load(&state).terminal;
-    let _ = state.db.audit(&who.username, "terminal_open", if root { "root" } else { "" });
+    let dir = match q.dir.map(|d| crate::model::files::folder(&state, &d)).transpose() {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
+    let detail = [root.then_some("root"), dir.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" in ");
+    let _ = state.db.audit(&who.username, "terminal_open", &detail);
     let user = state.terminal_user.clone();
-    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, user, root))
+    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, user, root, dir))
 }
