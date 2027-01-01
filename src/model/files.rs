@@ -449,6 +449,50 @@ fn collect<'a>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn giving_a_tree_does_not_follow_links() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("rspanel-give-{}", std::process::id())).canonicalize().unwrap_or_else(|_| {
+            let p = std::env::temp_dir().join(format!("rspanel-give-{}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            p.canonicalize().unwrap()
+        });
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let (site, other) = (base.join("site"), base.join("other"));
+        std::fs::create_dir_all(site.join("d/e")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for f in [site.join("d/e/run.sh"), site.join("a.php"), other.join("secret")] {
+            std::fs::write(f, "x").unwrap();
+        }
+        set(&site.join("d/e/run.sh"), 0o4755);
+        set(&site.join("a.php"), 0o606);
+        set(&other, 0o700);
+        set(&other.join("secret"), 0o600);
+        std::os::unix::fs::symlink(&other, site.join("dir-link")).unwrap();
+        std::os::unix::fs::symlink(other.join("secret"), site.join("d/file-link")).unwrap();
+        let me = std::fs::metadata(&site).unwrap();
+        give(&site, (me.uid(), me.gid()), true).unwrap();
+        assert_eq!((mode(&site), mode(&site.join("d/e"))), (0o2750, 0o2750));
+        assert_eq!((mode(&site.join("d/e/run.sh")), mode(&site.join("a.php"))), (0o750, 0o640));
+        give(&site, (me.uid(), me.gid()), false).unwrap();
+        assert_eq!((mode(&site), mode(&site.join("d/e/run.sh")), mode(&site.join("a.php"))), (0o755, 0o755, 0o644));
+        assert_eq!((mode(&other), mode(&other.join("secret"))), (0o700, 0o600));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_pipe_is_not_read() {
+        let p = std::env::temp_dir().join(format!("rspanel-pipe-{}", std::process::id()));
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_text(&p, 100), None);
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, "hello").unwrap();
+        assert_eq!(read_text(&p, 4).as_deref(), Some("hell"));
+        std::fs::remove_file(&p).unwrap();
+    }
+
     fn temp_fs(name: &str) -> (Fs, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rspanel-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -720,6 +764,72 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     }
     Ok(f)
 }
+/// A text file in a folder somebody else controls, read from outside their
+/// account. A pipe or a device in its place would wait forever.
+pub fn read_text(path: &Path, max: u64) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    f.take(max).read_to_end(&mut raw).ok()?;
+    Some(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Give a whole tree to an owner. With `closed` the group may read and others
+/// get nothing, otherwise everybody may read. The present owner may move
+/// things around at the same moment, so every entry is opened first and only
+/// what was opened is changed: a link put in its place leads nowhere.
+pub fn give(root: &Path, owner: (u32, u32), closed: bool) -> std::io::Result<()> {
+    fn one(h: &Held, (u, g): (u32, u32), closed: bool, depth: usize) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        deep(depth)?;
+        let m = h.0.metadata()?;
+        // Another name of a file outside this tree, which only the system's
+        // own protection of hard links keeps away otherwise.
+        if m.is_file() && m.nlink() > 1 && m.uid() == 0 {
+            return Ok(());
+        }
+        // Files that cannot be changed, such as aaPanel's .user.ini, may refuse.
+        unsafe { libc::fchownat(h.0.as_raw_fd(), c"".as_ptr(), u, g, libc::AT_EMPTY_PATH) };
+        if m.is_symlink() {
+            return Ok(());
+        }
+        let _ = std::fs::set_permissions(h.path(), std::fs::Permissions::from_mode(given_mode(m.mode(), m.is_dir(), closed)));
+        if m.is_dir() {
+            for e in std::fs::read_dir(h.path())? {
+                match Held::open(&h.at(e?.file_name()), 0) {
+                    Ok(x) => one(&x, (u, g), closed, depth + 1)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+    one(&Held::real(&root.canonicalize()?)?, owner, closed, 0)
+}
+
+/// Read and write for the owner, read for the group (and for others unless
+/// `closed`); what is executable stays so. Folders of an account pass their
+/// group on. No program keeps a set-user-ID bit.
+fn given_mode(mode: u32, dir: bool, closed: bool) -> u32 {
+    let x = dir || mode & 0o111 != 0;
+    let m = match (closed, x) {
+        (true, true) => 0o750,
+        (true, false) => 0o640,
+        (false, true) => 0o755,
+        (false, false) => 0o644,
+    };
+    m | if dir { mode & 0o1000 | if closed { 0o2000 } else { 0 } } else { 0 }
+}
+
 /// Open a resolved path for reading.
 pub fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
     let (dir, name) = hold(path)?;

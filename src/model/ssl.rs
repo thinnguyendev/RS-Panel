@@ -259,13 +259,24 @@ fn explain(seen: &[(String, Seen, Seen)]) -> (Option<String>, String) {
     (None, hint)
 }
 
+/// The Cloudflare zone for a check by DNS record. The token belongs to the
+/// administrators, so for a website of a sub account their records must already
+/// send the name to this server.
+async fn dns_zone(state: &State, domain: &str, names: &[String]) -> Option<(String, String)> {
+    let zone = crate::model::cloudflare::zone_for(state, names).await?;
+    if crate::model::access::owner(state, "site", domain).is_some() && !crate::model::cloudflare::leads_here(state, &zone.1, names).await {
+        return None;
+    }
+    Some(zone)
+}
+
 /// For the page: what a check of each name finds.
 pub async fn test(state: &State, site: &Site) -> Res<Value> {
     let names: Vec<String> = names(&site.name, &site.aliases);
     prepare(state, &site.name).await?;
     let seen = probe(state, &names).await?;
     let (why, hint) = explain(&seen);
-    let dns = why.is_some() && crate::model::cloudflare::zone_for(state, &names).await.is_some();
+    let dns = why.is_some() && dns_zone(state, &site.name, &names).await.is_some();
     Ok(json!({ "ok": why.is_none(), "problem": why, "hint": hint.trim(), "dns": dns,
         "names": seen.iter().map(|(n, _, o)| json!({ "name": n, "ok": *o == Seen::Right, "detail": match o { Seen::Right => "", Seen::Wrong(w) | Seen::Nothing(w) => w } })).collect::<Vec<_>>() }))
 }
@@ -305,7 +316,7 @@ pub async fn obtain(state: &State, domain: &str, aliases: &[String]) -> Res<Valu
     let names = names(domain, aliases);
     let wild = names.iter().any(|n| n.starts_with("*."));
     let (why, hint) = if wild { (Some("A certificate for *. names is checked by a DNS record.".into()), String::new()) } else { explain(&probe(state, &names).await?) };
-    let zone = if why.is_some() { crate::model::cloudflare::zone_for(state, &names).await } else { None };
+    let zone = if why.is_some() { dns_zone(state, domain, &names).await } else { None };
     if let (Some(w), None) = (&why, &zone) {
         return Err(AppError::bad(format!("{w} Or connect the Cloudflare account of this domain on the Cloudflare page: then the check uses a DNS record and needs no connection to this server.")));
     }

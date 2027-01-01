@@ -330,7 +330,7 @@ fn proof(state: &SharedState, user: &AuthUser, r: &ProofReq) -> Res<crate::model
     let key = format!("proof:{}", user.id);
     let guard = &state.sessions.guard;
     let policy = guard.policy(&state.db);
-    if let Err(m) = guard.begin(&policy, &key) {
+    if let Err(m) = guard.begin(&policy, &key, "") {
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong codes. Try again in {m} min.")));
     }
     if second::check(state, &u, &r.code)?.is_none() {

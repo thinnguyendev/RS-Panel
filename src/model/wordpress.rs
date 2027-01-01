@@ -15,6 +15,7 @@ use crate::model::config::State;
 use crate::model::databases;
 use crate::model::err::{AppError, Res};
 use crate::model::hosting::{self, Site};
+use crate::model::isolate;
 use crate::model::jobs::{self, sq, Job};
 use crate::model::software::{feed, php_versions};
 
@@ -45,8 +46,12 @@ fn define(text: &str, key: &str) -> Option<String> {
     })
 }
 
+/// The folder may belong to a sub account, so what is in it is not trusted.
+fn read(root: &str, file: &str) -> Option<String> {
+    crate::model::files::read_text(&Path::new(root).join(file), 1 << 20)
+}
 pub fn core_version(root: &str) -> Option<String> {
-    php_var(&std::fs::read_to_string(format!("{root}/wp-includes/version.php")).ok()?, "$wp_version")
+    php_var(&read(root, "wp-includes/version.php")?, "$wp_version")
 }
 
 async fn offers(state: &State) -> Vec<(String, String)> {
@@ -70,7 +75,7 @@ pub async fn list(state: &State) -> Res<Value> {
     if hosting_on {
         for s in hosting::list_sites(state).await? {
             let Some(v) = core_version(&s.root) else { continue };
-            let cfg = std::fs::read_to_string(format!("{}/wp-config.php", s.root)).unwrap_or_default();
+            let cfg = read(&s.root, "wp-config.php").unwrap_or_default();
             sites.push(json!({ "site": s.name, "root": s.root, "version": v, "update": latest.as_ref().filter(|l| key(l) > key(&v)), "database": define(&cfg, "DB_NAME"), "php": s.php_version, "ssl": s.ssl }));
         }
     }
@@ -85,16 +90,26 @@ pub async fn list(state: &State) -> Res<Value> {
     }))
 }
 
-/// Shell that defines `wp`, running WP-CLI as the web user.
-fn wp_shell(state: &State, bin: &str, root: &str) -> String {
-    let user = state.cfg.hosting.as_ref().map(|h| h.web_user.clone()).unwrap_or_else(|| "www-data".into());
+/// Shell that defines `wp`. WP-CLI runs the code of the website, so it uses the
+/// Linux user the website belongs to: the web user, or that of the sub account
+/// with the same limits as the PHP of its websites.
+fn wp_shell(state: &State, bin: &str, root: &str, owner: Option<i64>) -> String {
+    let (user, cache, limits) = match owner {
+        Some(id) => {
+            let user = isolate::os_user(id);
+            let cache = format!("/var/cache/rspanel-wp-{user}");
+            let limits = format!("-d disable_functions={} -d ffi.enable=0 -d open_basedir={} -d sys_temp_dir={cache}", isolate::NO_FUNCS, sq(&format!("{}/:{cache}/:{WP}", root.trim_end_matches('/'))));
+            (user, cache, limits)
+        }
+        None => (state.cfg.hosting.as_ref().map(|h| h.web_user.clone()).unwrap_or_else(|| "www-data".into()), "/var/cache/rspanel-wp".into(), "-d disable_functions= -d open_basedir=".into()),
+    };
     format!(
-        "U={u}\nROOT={r}\nCACHE=/var/cache/rspanel-wp\n\
+        "U={u}\nROOT={r}\nCACHE={cache}\n\
          if [ ! -s {WP} ] || [ -n \"$(find {WP} -mtime +30)\" ]; then\n\
          echo 'Getting WP-CLI'; mkdir -p \"$(dirname {WP})\"; b=https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar\n\
          if curl -fsSL --retry 3 \"$b\" -o {WP}.new && [ \"$(sha512sum {WP}.new | cut -d' ' -f1)\" = \"$(curl -fsSL --retry 3 \"$b.sha512\" | cut -d' ' -f1)\" ]; then chmod 644 {WP}.new; mv {WP}.new {WP}; else rm -f {WP}.new; [ -s {WP} ] || {{ echo 'WP-CLI could not be downloaded'; exit 1; }}; fi\nfi\n\
          install -d -o \"$U\" -m 750 \"$CACHE\"\n\
-         wp() {{ (cd \"$ROOT\" && exec runuser -u \"$U\" -- env HOME=\"$CACHE\" WP_CLI_CACHE_DIR=\"$CACHE\" WP_CLI_PHP_ARGS= {b} -d disable_functions= -d open_basedir= -d memory_limit=512M -d display_errors=stderr -d error_reporting=4437 {WP} --path=\"$ROOT\" --no-color \"$@\"); }}\n",
+         wp() {{ (cd \"$ROOT\" && exec runuser -u \"$U\" -- env HOME=\"$CACHE\" WP_CLI_CACHE_DIR=\"$CACHE\" WP_CLI_PHP_ARGS= {b} {limits} -d memory_limit=512M -d display_errors=stderr -d error_reporting=4437 {WP} --path=\"$ROOT\" --no-color \"$@\"); }}\n",
         u = sq(&user), r = sq(root), b = sq(bin),
     )
 }
@@ -237,7 +252,7 @@ pub async fn create(state: &State, admin: &str, r: &CreateReq) -> Res<Value> {
          [ \"$L\" = {l} ] || wp language core install {l} --activate || echo 'The language pack was not installed'\n\
          wp core verify-checksums --version={v} --locale=\"$L\" || echo 'Checksums are not published for this translation'\n\
          echo {msg}\n",
-        wp = wp_shell(state, &bin.2, &root), v = r.version, l = sq(locale), pw = sq(&pw), db = sq(&db),
+        wp = wp_shell(state, &bin.2, &root, None), v = r.version, l = sq(locale), pw = sq(&pw), db = sq(&db),
         apw = sq(&r.password), url = sq(&url), title = sq(r.title.trim()), a = sq(&r.admin), e = sq(r.email.trim()),
         mu = sq(mu), mp = sq(mp), drop = sq(&format!("DROP DATABASE IF EXISTS `{db}`; DROP USER IF EXISTS '{db}'@'localhost'")),
         msg = sq(&format!("WordPress is ready: {url}/wp-admin/")),
@@ -256,6 +271,8 @@ struct Install {
     bin: String,
     version: String,
     config: String,
+    /// The sub account this website belongs to.
+    owner: Option<i64>,
 }
 async fn find(state: &State, name: &str) -> Res<Install> {
     let missing = || AppError::new(StatusCode::NOT_FOUND, "WordPress was not found on this site");
@@ -263,8 +280,12 @@ async fn find(state: &State, name: &str) -> Res<Install> {
     let version = core_version(&s.root).ok_or_else(missing)?;
     let php = php_versions();
     let bin = php.iter().find(|p| p.0 == s.php_version).or(php.first()).ok_or_else(|| AppError::bad("PHP is not installed"))?.2.clone();
-    let config = std::fs::read_to_string(format!("{}/wp-config.php", s.root)).unwrap_or_default();
-    Ok(Install { root: s.root, bin, version, config })
+    let config = read(&s.root, "wp-config.php").unwrap_or_default();
+    let owner = crate::model::access::owner(state, "site", &s.name).map(|o| o.0);
+    if let Some(id) = owner {
+        isolate::ensure_user(state, id).await?;
+    }
+    Ok(Install { root: s.root, bin, version, config, owner })
 }
 
 pub async fn set_version(state: &State, admin: &str, name: &str, version: &str) -> Res<Job> {
@@ -273,14 +294,14 @@ pub async fn set_version(state: &State, admin: &str, name: &str, version: &str) 
         return Err(AppError::bad("choose a version from the list"));
     }
     // Set only when the installed package is a translated one.
-    let text = std::fs::read_to_string(format!("{}/wp-includes/version.php", i.root)).unwrap_or_default();
+    let text = read(&i.root, "wp-includes/version.php").unwrap_or_default();
     let lang = php_var(&text, "$wp_local_package").filter(|l| l.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     let relang = lang.map_or("wp language core update || true".to_string(), |l| format!("wp language core install {l} --activate || true"));
     let db = define(&i.config, "DB_NAME").filter(|d| databases::valid_db_name(d)).ok_or_else(|| AppError::bad("the database name was not found in wp-config.php"))?;
     let saved = databases::backup(state, &db).await?;
     let script = format!(
         "set -e\n{wp}\necho {msg}\necho 'Current version: '{cur}\nif ! wp core update --version={version} --force; then\necho 'Trying the English package with language packs'\nwp core update --version={version} --force --locale=en_US\n{relang}\nfi\nwp core update-db\nwp core version\n",
-        wp = wp_shell(state, &i.bin, &i.root), cur = sq(&i.version),
+        wp = wp_shell(state, &i.bin, &i.root, i.owner), cur = sq(&i.version),
         msg = sq(&format!("Saved a copy of the database: {}", saved["file"].as_str().unwrap_or(""))),
     );
     jobs::start(state, "wordpress", &format!("WordPress {version} on {name}"), admin, &script).await
@@ -297,7 +318,7 @@ const CONSTANTS: &[(&str, &str, bool)] = &[
 const AUTO: &str = "WP_AUTO_UPDATE_CORE";
 
 async fn wp_run(state: &State, i: &Install, body: &str) -> Res<String> {
-    let script = format!("set -e\n{}\n{body}", wp_shell(state, &i.bin, &i.root));
+    let script = format!("set -e\n{}\n{body}", wp_shell(state, &i.bin, &i.root, i.owner));
     let o = cmd::outside(&["/bin/sh", "-s"], Some(&script), Duration::from_secs(90)).await?;
     if o.success { Ok(o.stdout) } else { Err(AppError::new(StatusCode::BAD_GATEWAY, format!("WordPress: {}", o.error_text()))) }
 }
