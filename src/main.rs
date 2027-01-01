@@ -89,6 +89,14 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
         let s = state.clone();
         tokio::spawn(async move { model::ssl::run(s).await });
     }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::certs::run(s).await });
+    }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::update::run(s).await });
+    }
 
     model::pages::write_all(&state).ok();
     {
@@ -101,6 +109,7 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
     if let Some(tls) = &state.cfg.tls {
         let addr: SocketAddr = state.cfg.bind.parse()?;
         let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key).await?;
+        model::certs::serve_with(&tls_config);
         println!("serving HTTPS on {addr}");
         axum_server::bind_rustls(addr, tls_config)
             .serve(app.into_make_service_with_connect_info::<SocketAddr>())
@@ -214,6 +223,7 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/sites/{name}/ssl/issue", post(view::hosting_api::issue_cert))
         .route("/sites/{name}/ssl/test", post(view::hosting_api::ssl_test))
         .route("/sites/{name}/ssl/cert", post(view::hosting_api::upload_cert))
+        .route("/sites/{name}/ssl/self", post(view::hosting_api::self_cert))
         .route("/nginx/status", get(view::hosting_api::nginx_status))
         .route("/ssl", get(view::hosting_api::ssl_overview))
         .route("/ssl/renew", post(view::hosting_api::renew_certs))
@@ -359,6 +369,9 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/users/{username}/domain", axum::routing::put(view::accounts_api::users_domain))
         .route("/resources", get(view::accounts_api::resources))
         .route("/transfer", post(view::accounts_api::transfer))
+        .route("/panel-cert", axum::routing::put(view::accounts_api::panel_cert_set))
+        .route("/update", get(view::accounts_api::update_get).put(view::accounts_api::update_set).post(view::accounts_api::update_start))
+        .route("/update/check", post(view::accounts_api::update_check))
         .route("/panel-domain", get(view::accounts_api::panel_domain_get).put(view::accounts_api::panel_domain_set))
         .route("/pages", get(view::accounts_api::pages_list).put(view::accounts_api::pages_default))
         .route("/pages/{id}", get(view::accounts_api::page_get).put(view::accounts_api::page_set))
@@ -382,6 +395,8 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/files/copy", post(view::api::files_copy))
         .route("/files/download", get(view::api::files_download))
         .route("/files/upload", post(view::api::files_upload))
+        .route("/terminals", get(view::api::terminals).post(view::api::terminal_open))
+        .route("/terminals/{id}", axum::routing::put(view::api::terminal_change).delete(view::api::terminal_close))
         .route("/files/fetch", get(view::api::files_fetches).post(view::api::files_fetch))
         .route("/files/fetch/{id}", axum::routing::delete(view::api::files_fetch_stop))
         // jobs, host administration, logs
@@ -482,10 +497,12 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .nest("/api", (if portal.is_some() { public.nest("/my", my) } else { api.merge(public).nest("/my", my) }).fallback(no_route))
         .nest("/ws", if portal.is_some() { Router::new() } else { ws })
         .fallback_service(static_service)
-        .layer(middleware::from_fn_with_state(state.clone(), security_headers));
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
+        .layer(middleware::from_fn(forged_address));
 
     if let Some(id) = portal {
-        return app.layer(middleware::from_fn(move |req, next| portal_entry(id, req, next)));
+        // The last layer runs first: the address is checked before it is used.
+        return app.layer(middleware::from_fn(move |req, next| portal_entry(id, req, next))).layer(middleware::from_fn(forged_address));
     }
 
     // When an entrance path is configured, mount the whole application under
@@ -546,6 +563,7 @@ fn member_routes(state: &crate::model::config::State) -> Router {
         .route("/sites/{name}/ssl/issue", post(h::issue_cert))
         .route("/sites/{name}/ssl/test", post(h::ssl_test))
         .route("/sites/{name}/ssl/cert", post(h::upload_cert))
+        .route("/sites/{name}/ssl/self", post(h::self_cert))
         .route("/sites/{name}/traffic", get(s::site_traffic))
         .route("/sites/{name}/backup", post(s::site_backup))
         .route("/sites/{name}/restore", post(s::site_restore))
@@ -600,6 +618,17 @@ fn member_routes(state: &crate::model::config::State) -> Router {
 /// An unknown API address is an error, not the web page.
 async fn no_route() -> Response {
     (axum::http::StatusCode::NOT_FOUND, axum::Json(serde_json::json!({ "error": "not found" }))).into_response()
+}
+
+/// Drop the visitor's address when a program of a sub account claims one.
+async fn forged_address(mut req: Request<axum::body::Body>, next: Next) -> Response {
+    if req.headers().contains_key("x-forwarded-for") {
+        let peer = req.extensions().get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0);
+        if peer.is_some_and(view::http::from_account) {
+            req.headers_mut().remove("x-forwarded-for");
+        }
+    }
+    next.run(req).await
 }
 
 /// Requests on an account's own port come straight from the visitor, or from

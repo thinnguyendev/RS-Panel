@@ -138,9 +138,14 @@ pub async fn create_site(
     let site = req.into_site();
     let created = hosting::create_site(&state, Site { name: name.clone(), ..site }, q.create_root).await?;
     hosting::nginx_reload(&state).await?;
+    let created = if created.ssl_mode == "self" { crate::model::certs::set_site(&state, &created.name, None).await? } else { created };
     state.db.audit(&user.username, "site_create", &name)?;
     // The website exists now; trouble with DNS is reported, not fatal.
     let dns = if dns { records_for(&state, &user.username, &created.name, &created.aliases, proxied).await? } else { vec![] };
+    if created.ssl_mode == "acme" {
+        let st = state.clone();
+        tokio::spawn(async move { crate::model::certs::catch_up(&st).await });
+    }
     Ok(Json(json!({ "site": created, "status": hosting::site_status(&state, &created), "dns": dns })))
 }
 
@@ -353,12 +358,16 @@ pub async fn issue_cert(
         hosting::update_site(&state, &sname, site.clone()).await?;
         let _ = hosting::nginx_reload(&state).await;
     }
+    // Remembered before the try, so that a failed one is repeated by itself.
+    if site.managed && site.ssl_mode != "acme" {
+        site.ssl_mode = "acme".into();
+        let sname = site.name.clone();
+        site = hosting::update_site(&state, &sname, site).await?;
+    }
     let result = crate::model::ssl::issue(&state, &site).await?;
     state.db.audit(&user.username, "ssl_issue", &format!("{} ({})", site.name, site.ssl_mode))?;
     // Re-mark the site as acme-managed and save.
-    if site.ssl_mode.is_empty() || site.ssl_mode == "none" {
-        site.ssl_mode = "acme".into();
-    }
+    site.ssl_mode = "acme".into();
     if site.managed {
         let sname = site.name.clone();
         let _ = hosting::update_site(&state, &sname, site.clone()).await;
@@ -396,21 +405,18 @@ pub async fn upload_cert(
     Json(req): Json<CustomCertReq>,
 ) -> Res<Json<Value>> {
     hosting_required(&state)?;
-    if !req.fullchain.contains("BEGIN CERTIFICATE") || !req.key.contains("PRIVATE KEY") {
-        return Err(AppError::bad("expected PEM encoded certificate and private key"));
-    }
-    let sites = hosting::list_sites(&state).await?;
-    let Some(mut site) = sites.into_iter().find(|s| s.name.eq_ignore_ascii_case(&name)) else {
-        return Err(AppError::new(StatusCode::NOT_FOUND, "site not found"));
-    };
-    hosting::save_cert(&state, &site.name, &req.fullchain, &req.key).await?;
-    site.ssl = true;
-    site.ssl_mode = "custom".into();
-    let sname = site.name.clone();
-    let updated = hosting::update_site(&state, &sname, site).await?;
-    hosting::nginx_reload(&state).await?;
-    state.db.audit(&user.username, "ssl_upload", &name)?;
-    Ok(Json(json!({ "ok": true, "site": updated, "status": hosting::site_status(&state, &updated) })))
+    own_cert(&state, &user, &name, Some((&req.fullchain, &req.key))).await
+}
+
+pub async fn self_cert(State(state): State<SharedState>, user: AuthUser, Path(name): Path<String>) -> Res<Json<Value>> {
+    hosting_required(&state)?;
+    own_cert(&state, &user, &name, None).await
+}
+
+async fn own_cert(state: &SharedState, user: &AuthUser, name: &str, pair: Option<(&str, &str)>) -> Res<Json<Value>> {
+    let site = crate::model::certs::set_site(state, name, pair).await?;
+    state.db.audit(&user.username, if pair.is_some() { "ssl_upload" } else { "ssl_self" }, &site.name)?;
+    Ok(Json(json!({ "ok": true, "site": site, "status": hosting::site_status(state, &site) })))
 }
 
 // ---------------- services ----------------

@@ -361,7 +361,7 @@ impl AppState {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::create_dir_all(cfg.data_path("backups"))?;
-            for (name, mode) in [("rspanel.sqlite", 0o600), ("rspanel.sqlite-wal", 0o600), ("rspanel.sqlite-shm", 0o600), ("backups", 0o700)] {
+            for (name, mode) in [("rspanel.sqlite", 0o600), ("rspanel.sqlite-wal", 0o600), ("rspanel.sqlite-shm", 0o600), ("backups", 0o700), ("sites.json", 0o600), ("vhost-backups", 0o700)] {
                 let path = cfg.data_path(name);
                 if path.exists() {
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;

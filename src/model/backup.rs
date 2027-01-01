@@ -197,9 +197,30 @@ fn is_sql_dump(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, _ if c == '.' || c == '-' || c == '_'))
 }
 
+const FOREIGN: &str = "backup.foreign";
+fn foreign_list(state: &State) -> std::collections::BTreeSet<String> {
+    state.db.get_setting(FOREIGN).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+/// Whether a sub account made this file, now or before it was taken over. Its
+/// content is not trusted when it is restored.
+pub fn foreign(state: &State, name: &str) -> bool {
+    crate::model::access::owner(state, "backup", name).is_some() || foreign_list(state).contains(name)
+}
+/// The administrators take over a backup of a sub account.
+pub fn take_over(state: &State, name: &str) -> Res<()> {
+    let mut all = foreign_list(state);
+    all.insert(name.into());
+    state.db.set_setting(FOREIGN, &serde_json::to_string(&all)?)?;
+    state.db.set_owner("backup", name, None)
+}
+
 /// Remove a backup file and the note about its owner.
 pub async fn remove_file(state: &State, name: &str) -> Res<()> {
     tokio::fs::remove_file(backups_dir(state).join(name)).await?;
+    let mut all = foreign_list(state);
+    if all.remove(name) {
+        state.db.set_setting(FOREIGN, &serde_json::to_string(&all)?)?;
+    }
     state.db.set_owner("backup", name, None)
 }
 
@@ -328,6 +349,16 @@ pub async fn restore_site(state: &State, user: &str, name: &str, site: &str) -> 
         Some((id, _)) => {
             let (uid, gid) = crate::model::isolate::ensure_user(state, id).await?;
             format!("umask 027 && setpriv --reuid={uid} --regid={gid} --clear-groups tar -xzf - -C {root} < {file}", root = sq(&site.root), file = sq(&path.to_string_lossy()))
+        }
+        // An archive from a sub account could bring set-user-ID programs or
+        // files of other users, so root does not unpack it.
+        None if foreign(state, name) => {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::metadata(&site.root)?;
+            if m.uid() == 0 {
+                return Err(AppError::bad("this backup came from a sub account, and the folder of the website belongs to root; give the folder to the web server's user first"));
+            }
+            format!("umask 027 && setpriv --reuid={} --regid={} --clear-groups tar -xzf - -C {root} < {file}", m.uid(), m.gid(), root = sq(&site.root), file = sq(&path.to_string_lossy()))
         }
         None => format!("mkdir -p {root} && tar -xpzf {file} -C {root}", root = sq(&site.root), file = sq(&path.to_string_lossy())),
     };

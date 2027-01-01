@@ -73,7 +73,7 @@ pub async fn login(
     let failed = |user: &str, action: &str, msg: &str| -> Res<Login> {
         state.db.audit(user, action, ip)?;
         guard::report(state, ip);
-        if guard.fail(&policy, ip) {
+        if guard.fail(&policy, ip, user) {
             state.db.audit(user, "login_blocked", &format!("{ip} for {} min", policy.block_minutes))?;
         }
         Err(denied(msg))
@@ -117,7 +117,7 @@ pub async fn login(
 /// Last step of every way to sign in: is this account allowed, and here?
 fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str) -> Res<Login> {
     let guard = &state.sessions.guard;
-    guard.clear(ip);
+    guard.signed_in(ip, &user.username);
     let account = state.db.account(user.id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "invalid username or password"))?;
     let here = match portal {
         Some(id) => account.id == id,
@@ -151,7 +151,7 @@ pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &cra
             enter(state, user, ip, portal, "a passkey")
         }
         Err(e) => {
-            guard.fail(&policy, ip);
+            guard.fail(&policy, ip, "(passkey)");
             guard::report(state, ip);
             state.db.audit("passkey", "login_failed", ip)?;
             Err(e)

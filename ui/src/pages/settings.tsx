@@ -6,6 +6,7 @@ import { Banner, Button, confirm, CopyButton, Dialog, FormDialog, FormGrid, Icon
 import { addPasskey, passkeysWork } from '../ui/passkey';
 import { Protection } from './protection';
 import { TwoStep } from './two-step';
+import { Updates } from '../ui/updates';
 import { PanelDomain, RootAccess, VisitorPages } from './settings-server';
 
 function Appearance() {
@@ -80,7 +81,7 @@ export default function Settings() {
   const { health } = useSession();
   return (
     <div className="stack narrow">
-      <Appearance /><SignIn /><Passkeys />{!isMember() && <><Protection /><Zone /><Entrance /><PanelDomain /><VisitorPages /><RootAccess /></>}
+      {!isMember() && <Updates />}<Appearance /><SignIn /><Passkeys />{!isMember() && <><Protection /><Zone /><Entrance /><PanelDomain /><VisitorPages /><RootAccess /></>}
       <div className="muted small">RS Panel {health.version} on {health.hostname}.</div>
     </div>
   );

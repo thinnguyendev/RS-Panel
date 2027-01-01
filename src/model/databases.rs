@@ -419,8 +419,10 @@ pub async fn tables(state: &State, engine: &str, name: &str) -> Res<Vec<Value>> 
         let sql = format!("SELECT table_name, IFNULL(table_rows,0), IFNULL(data_length+index_length,0) FROM information_schema.tables WHERE table_schema='{name}' ORDER BY 3 DESC;");
         (mysql(state, &sql).await?, '\t')
     } else {
-        let sql = "SELECT schemaname||'.'||relname, n_live_tup, pg_total_relation_size(relid) FROM pg_stat_user_tables ORDER BY 3 DESC";
-        let out = crate::model::cmd::run_ok("runuser", &["-u", "postgres", "--", "psql", "-At", "-d", name, "-c", sql], T).await?;
+        // The owner of the database may have made functions and operators of its
+        // own; as a superuser only the built-in ones may be found.
+        let sql = "SET search_path = pg_catalog; SELECT schemaname||'.'||relname, n_live_tup, pg_total_relation_size(relid) FROM pg_stat_user_tables ORDER BY 3 DESC";
+        let out = crate::model::cmd::run_ok("runuser", &["-u", "postgres", "--", "psql", "-X", "-q", "-At", "-d", name, "-c", sql], T).await?;
         (out.stdout, '|')
     };
     Ok(text
@@ -449,23 +451,22 @@ pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file:
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "backup not found"))?;
     let owner = crate::model::access::owner(state, engine, name).map(|o| o.0);
     if let (Some(id), "mysql") = (owner, engine) {
-        return restore_confined(state, admin, name, file, &path, id).await;
+        let ids = crate::model::isolate::ensure_user(state, id).await?;
+        return restore_mysql(state, admin, name, file, &path, ids, false).await;
     }
-    if owner.is_some() {
+    let foreign = crate::model::backup::foreign(state, file);
+    if engine == "postgres" && (owner.is_some() || foreign) {
         // psql can run commands on the server, so a dump is only trusted from
         // administrators.
-        return Err(AppError::bad("PostgreSQL dumps of a sub account can only be restored from the command line"));
+        return Err(AppError::bad("PostgreSQL dumps for or from a sub account can only be restored from the command line"));
     }
     let (safety, import) = match engine {
-        "mysql" => {
-            let cfg = state.cfg.mysql.as_ref();
-            let user = cfg.map(|c| c.user.as_str()).unwrap_or("root");
-            let pw = cfg.map(|c| c.password.as_str()).unwrap_or("");
-            (backup(state, name).await?, format!("export MYSQL_PWD={}\nmysql -u {} {}", sq(pw), sq(user), sq(name)))
-        }
+        // A dump of the administrators may name other users, as the owners of
+        // views and routines; one that came from a sub account may not.
+        "mysql" => return restore_mysql(state, admin, name, file, &path, NOBODY, !foreign).await,
         "postgres" => (
             backup_pg(state, name).await?,
-            format!("runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 --single-transaction -d {}", sq(name)),
+            format!("runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d {}", sq(name)),
         ),
         _ => return Err(AppError::bad("unknown database engine")),
     };
@@ -477,22 +478,23 @@ pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file:
     crate::model::jobs::start(state, "restore", &format!("Restore {name} from {file}"), admin, &script).await
 }
 
-/// A dump from a sub account may contain anything. It is loaded with a
-/// temporary MySQL user that only reaches this database, by a client running as
-/// the account's Linux user, because the client itself can start programs.
-async fn restore_confined(state: &State, admin: &str, name: &str, file: &str, path: &std::path::Path, id: i64) -> Res<crate::model::jobs::Job> {
+const NOBODY: (u32, u32) = (65534, 65534);
+
+/// A dump may contain anything, and the client itself can start programs. So
+/// it runs without root, with a temporary MySQL user. That user reaches only
+/// this database, unless the dump is `trusted`.
+async fn restore_mysql(state: &State, admin: &str, name: &str, file: &str, path: &std::path::Path, (uid, gid): (u32, u32), trusted: bool) -> Res<crate::model::jobs::Job> {
     use crate::model::jobs::sq;
     use rand::RngCore;
-    let (uid, gid) = crate::model::isolate::ensure_user(state, id).await?;
     let safety = backup(state, name).await?;
     let mut raw = [0u8; 20];
     rand::thread_rng().fill_bytes(&mut raw);
     let (user, pw) = (format!("rsp_tmp_{}", hex::encode(&raw[..5])), hex::encode(&raw[5..]));
-    mysql(state, &format!("CREATE USER '{user}'@'localhost' IDENTIFIED BY '{pw}'; GRANT ALL PRIVILEGES ON {}.* TO '{user}'@'localhost'; FLUSH PRIVILEGES;", grant_pattern(name)?)).await?;
+    mysql(state, &format!("CREATE USER '{user}'@'localhost' IDENTIFIED BY '{pw}'; GRANT ALL PRIVILEGES ON {} TO '{user}'@'localhost'; FLUSH PRIVILEGES;", if trusted { "*.*".into() } else { format!("{}.*", grant_pattern(name)?) })).await?;
     let cfg = state.cfg.mysql.as_ref();
     let (root, root_pw) = (cfg.map_or("root", |c| c.user.as_str()), cfg.map_or("", |c| c.password.as_str()));
     let script = format!(
-        "echo {note}\nMYSQL_PWD={pw} HOME=/nonexistent setpriv --reuid={uid} --regid={gid} --clear-groups --no-new-privs mysql --local-infile=0 -u {user} {db} < {file} && echo 'Restore finished'\ncode=$?\nMYSQL_PWD={rpw} mysql -u {root} -e {drop}\n(exit $code)",
+        "echo {note}\ndrop_user() {{ MYSQL_PWD={rpw} mysql -u {root} -e {drop}; }}\ntrap drop_user EXIT\ntrap 'exit 1' TERM INT\nMYSQL_PWD={pw} HOME=/nonexistent setpriv --reuid={uid} --regid={gid} --clear-groups --no-new-privs mysql --local-infile=0 -u {user} {db} < {file} && echo 'Restore finished'",
         note = sq(&format!("Safety copy of the current data: {}", safety["file"].as_str().unwrap_or(""))),
         db = sq(name),
         file = sq(&path.to_string_lossy()),
@@ -527,6 +529,10 @@ pub async fn create_new(state: &State, engine: &str, req: CreateDbReq) -> Res<Va
         return Err(AppError::bad("this database or user name is already taken on the server"));
     }
     if engine == "mysql" { create(state, req).await? } else { create_pg(state, req).await? };
+    if engine == "postgres" {
+        // Otherwise the users of other accounts could connect to it.
+        psql(&format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC;")).await?;
+    }
     crate::model::access::claim(state, engine, &name)?;
     crate::model::access::claim(state, "dbuser", &format!("{engine}:{user}"))?;
     Ok(json!({ "ok": true, "name": name }))

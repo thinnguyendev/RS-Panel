@@ -2,13 +2,14 @@ import { can, DEL, enc, GET, isMember, POST, PUT, useApi } from '../api';
 import { fmtNum, plural } from '../format';
 import { go, useQueryState } from '../router';
 import { Banner, Button, confirm, Dialog, Empty, FormDialog, FormGrid, IconButton, Load, openDialog, Panel, Search, Select, Status, Switch, Table, Tag, TextField, toast, Two, useForm, type FormLike } from '../ui';
+import type { CertInfo } from '../ui/certs';
 import { Spark } from '../ui/chart';
 import { handBack, openLog } from '../ui/shared';
 
 export interface Site {
   name: string; root: string; kind: 'static' | 'php' | 'proxy' | 'redirect'; proxy_target: string; php_version: string; redirect_url: string;
   ssl: boolean; ssl_mode: string; aliases: string[]; extra: string; managed: boolean; state: 'active' | 'maintenance' | 'suspended'; maintenance_message: string; owner?: string | null; /** Its folder in the file manager. */ folder?: string | null; root_exists?: boolean;
-  status?: { cert: { days_left: number; issuer: string; expires: number | string; sans?: string[] } | null; cert_error?: string | null };
+  status?: { cert: CertInfo | null; cert_error?: string | null; cert_kind?: string; cert_failed?: { error: string; failed: number } | null; cert_next?: number };
 }
 export const KIND: Record<Site['kind'], string> = { static: 'Static', php: 'PHP', proxy: 'Reverse proxy', redirect: 'Redirect' };
 export const target = (s: Site) => (s.kind === 'proxy' ? s.proxy_target : s.kind === 'redirect' ? s.redirect_url : s.root);
@@ -17,6 +18,8 @@ export function CertTag({ site }: { site: Site }) {
   const c = site.status?.cert;
   if (!site.ssl) return <Tag>HTTP only</Tag>;
   if (!c) return <Tag tone="bad">No certificate</Tag>;
+  if (site.status?.cert_kind === 'waiting') return <Tag tone="warn">Waiting</Tag>;
+  if (site.status?.cert_kind === 'self') return <Tag tone="info">Self-signed</Tag>;
   return <Tag tone={c.days_left <= 0 ? 'bad' : c.days_left <= 21 ? 'warn' : 'ok'}>{c.days_left <= 0 ? 'Expired' : `${c.days_left} days`}</Tag>;
 }
 export const SiteState = ({ s }: { s: Site }) => <Status tone={s.state === 'active' ? 'ok' : 'warn'}>{s.state === 'active' ? 'Live' : s.state === 'maintenance' ? 'Maintenance' : 'Paused'}</Status>;
@@ -81,15 +84,19 @@ export function SiteFields({ f }: { f: FormLike }) {
 export const splitList = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
 function CreateSite({ close, done }: { close: () => void; done: () => Promise<void> }) {
-  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '', redirect_url: '', ssl: false, dns: true, dns_proxied: false });
+  const f = useForm({ name: '', aliases: '', kind: 'static', root: '', proxy_target: '', php_version: '', redirect_url: '', how: 'acme', dns: true, dns_proxied: false });
   return (
     <FormDialog title="New website" submit="Create website" close={close} onSubmit={async () => {
       const name = f.v.name.trim().toLowerCase();
-      const r = await POST('sites', { ...f.v, name, aliases: splitList(f.v.aliases), ssl_mode: f.v.ssl ? 'acme' : 'none', extra: '' });
+      const how = isMember() ? 'none' : f.v.how;
+      // An own certificate comes next; until then the website has one made here.
+      const ssl_mode = how === 'custom' ? 'self' : how;
+      const r = await POST<{ site: Site; dns: any }>('sites', { ...f.v, name, aliases: splitList(f.v.aliases), ssl: how !== 'none', ssl_mode, extra: '' });
       toast('Website created');
       showDns(r.dns);
       void done();
-      go(`/site/${enc(name)}`, f.v.ssl ? { tab: 'ssl' } : undefined);
+      go(`/site/${enc(name)}`, how !== 'none' ? { tab: 'ssl' } : undefined);
+      if (how === 'custom') void import('./site').then((m) => m.chooseCert(r.site, done, 'custom'));
     }}>
       <FormGrid>
         <TextField label="Domain" mono placeholder="example.com" required autoFocus wide hint="Its DNS has to point at this server." {...f.bind('name')} />
@@ -97,7 +104,7 @@ function CreateSite({ close, done }: { close: () => void; done: () => Promise<vo
         <SiteFields f={f} />
       </FormGrid>
       <DnsOption f={f} names={[f.v.name.trim().toLowerCase(), ...splitList(f.v.aliases.toLowerCase())]} />
-      {isMember() ? <p className="muted small">Issue a certificate under HTTPS after the domain points at this server.</p> : <Switch label="Use HTTPS (you issue the certificate next)" {...f.check('ssl')} />}
+      {isMember() ? <p className="muted small">Add a certificate under HTTPS after the domain points at this server.</p> : <Select label="Certificate" {...f.bind('how')} options={[['acme', "Let's Encrypt, automatic"], ['self', 'Self-signed'], ['custom', 'Your own (you paste it next)'], ['none', 'None, HTTP only']]} hint={f.v.how === 'acme' ? 'The panel gets and renews it as soon as the domain points here.' : f.v.how === 'self' ? 'Browsers show a warning. Fine behind Cloudflare or in a private network.' : undefined} />}
     </FormDialog>
   );
 }

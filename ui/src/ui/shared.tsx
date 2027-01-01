@@ -79,7 +79,7 @@ function JobDialog({ id, title, close, done }: { id: string; title: string; clos
 /** Row action for sub accounts: give something back to the administrators. */
 export const handBack = (kind: string, name: string, done: () => unknown) => isMember() && {
   label: 'Hand back to administrators', icon: 'swap_horiz' as const, onClick: async () => {
-    if (!(await confirm({ title: `Hand back ${name}?`, body: 'You lose access to it, and administrators can see and change it. Only they can give it to you again.', action: 'Hand back', danger: true }))) return;
+    if (!(await confirm({ title: `Hand back ${name}?`, body: `You lose access to it, and administrators can see and change it. Only they can give it to you again.${kind === 'site' ? ' A PHP website is paused until an administrator starts it, and its FTP passwords stop working.' : kind === 'ftp' ? ' Its password stops working.' : ''}`, action: 'Hand back', danger: true }))) return;
     await POST('release', { kind, name });
     toast(`${name} was handed back`);
     await done();

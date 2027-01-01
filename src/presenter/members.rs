@@ -27,6 +27,38 @@ async fn exists(state: &State, kind: &str, name: &str) -> Res<bool> {
 }
 
 /// Hand a resource to a sub account, or to the administrators (`None`).
+/// Give something of a sub account to the administrators without their asking
+/// for it. The account wrote the PHP code of its websites and knows the
+/// passwords of its FTP accounts, and from now on both would act as the web
+/// server's user, who can read every other website. So the websites are paused
+/// until an administrator starts them, and the passwords stop working.
+/// Returns whether a website was paused.
+pub async fn hand_back(state: &State, kind: &str, name: &str) -> Res<bool> {
+    access::require(state, kind, name)?;
+    let site = if kind == "site" { Some(hosting::get_site(state, name)?) } else { None };
+    let pause = site.as_ref().is_some_and(|s| s.kind == "php" && s.state == "active");
+    let logins: Vec<String> = match &site {
+        Some(s) if !s.root.is_empty() => ftp::list(state).await.unwrap_or_default().iter()
+            .filter(|a| a["home"].as_str().is_some_and(|h| std::path::Path::new(h).starts_with(&s.root)))
+            .filter_map(|a| a["login"].as_str().map(String::from)).collect(),
+        None if kind == "ftp" => vec![name.to_string()],
+        _ => vec![],
+    };
+    for l in logins {
+        ftp::set_password(state, &l, ftp::FtpPasswordReq { password: hex::encode(rand::random::<[u8; 24]>()) }).await?;
+    }
+    if pause {
+        hosting::set_state(state, name, "suspended", "").await?;
+        hosting::nginx_reload(state).await?;
+    }
+    let r = transfer(state, kind, name, None).await;
+    if r.is_err() && pause {
+        let _ = hosting::set_state(state, name, "active", "").await;
+        let _ = hosting::nginx_reload(state).await;
+    }
+    r.map(|_| pause)
+}
+
 pub async fn transfer(state: &State, kind: &str, name: &str, to: Option<i64>) -> Res<()> {
     access::require(state, kind, name)?;
     if !exists(state, kind, name).await? {
@@ -243,11 +275,15 @@ pub async fn delete(state: &State, a: &Account, purge: bool) -> Res<()> {
             let mut all = st.db.owned(id)?;
             all.sort_by_key(|(k, _)| k != "site");
             for (kind, name) in all {
-                if matches!(kind.as_str(), "dbuser" | "backup") {
+                if kind == "backup" {
+                    backup::take_over(&st, &name)?;
+                } else if kind == "dbuser" {
                     st.db.set_owner(&kind, &name, None)?;
                 } else if access::owner(&st, &kind, &name).is_some() {
                     match exists(&st, &kind, &name).await {
-                        Ok(true) => Box::pin(transfer(&st, &kind, &name, None)).await?,
+                        Ok(true) => {
+                            Box::pin(hand_back(&st, &kind, &name)).await?;
+                        }
                         _ => st.db.set_owner(&kind, &name, None)?,
                     }
                 }

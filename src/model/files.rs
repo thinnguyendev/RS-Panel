@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -278,19 +279,14 @@ fn rel_join(base: &str, name: &str) -> String {
 }
 
 pub async fn read_file(fs: &Fs, rel: &str, max_bytes: u64) -> Res<Vec<u8>> {
-    let (_, path) = resolve(fs, rel)?;
-    let meta = tokio::fs::metadata(&path).await?;
-    if meta.is_dir() {
-        return Err(AppError::bad("is a directory"));
+    let mut f = open_read(&resolve(fs, rel)?.1)?;
+    let len = f.metadata()?.len();
+    if len > max_bytes {
+        return Err(AppError::bad(format!("file too large to edit in the browser ({len} bytes > {max_bytes} bytes)")));
     }
-    if meta.len() > max_bytes {
-        return Err(AppError::bad(format!(
-            "file too large to edit in the browser ({} bytes > {} bytes)",
-            meta.len(),
-            max_bytes
-        )));
-    }
-    Ok(tokio::fs::read(&path).await?)
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, max_bytes), &mut data)?;
+    Ok(data)
 }
 
 pub async fn write_file(fs: &Fs, rel: &str, data: &[u8], create_only: bool) -> Res<()> {
@@ -317,11 +313,12 @@ pub async fn delete(fs: &Fs, rel: &str) -> Res<()> {
         return Err(AppError::bad("refusing to delete the root directory"));
     }
     fs.whole(&path)?;
-    let meta = tokio::fs::symlink_metadata(&path).await?;
-    if meta.is_dir() {
-        tokio::fs::remove_dir_all(&path).await?;
+    let (dir, name) = hold(&path)?;
+    let entry = dir.at(&name);
+    if tokio::fs::symlink_metadata(&entry).await?.is_dir() {
+        tokio::fs::remove_dir_all(&entry).await?;
     } else {
-        tokio::fs::remove_file(&path).await?;
+        tokio::fs::remove_file(&entry).await?;
     }
     Ok(())
 }
@@ -336,10 +333,10 @@ pub async fn rename(fs: &Fs, rel: &str, to_rel: &str) -> Res<()> {
     if there(&to) {
         return Err(AppError::bad("destination already exists"));
     }
-    if let Some(parent) = to.parent() {
-        make_dirs(parent)?;
-    }
-    tokio::fs::rename(&from, &to).await?;
+    let (src, name) = hold(&from)?;
+    let (parent, new) = split(&to)?;
+    let dst = make_dirs(parent)?;
+    tokio::fs::rename(src.at(&name), dst.at(new)).await?;
     Ok(())
 }
 
@@ -348,13 +345,10 @@ pub async fn chmod(fs: &Fs, rel: &str, mode: u32) -> Res<()> {
         return Err(AppError::bad("invalid mode"));
     }
     let (_, path) = resolve(fs, rel)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).await?;
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, name) = hold(&path)?;
+    let entry = Held::open(&dir.at(&name), 0)?;
+    std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode))?;
     Ok(())
 }
 
@@ -368,47 +362,42 @@ pub async fn copy_path(fs: &Fs, from_rel: &str, to_rel: &str) -> Res<()> {
     if from.is_dir() && to.starts_with(&from) {
         return Err(AppError::bad("a folder cannot be copied into itself"));
     }
-    if from.is_dir() {
-        copy_dir(&from, &to).await?;
-        adopt(&to);
-        settle(&to, folder_owner(&to))?;
-    } else {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(parent) = to.parent() {
-            make_dirs(parent)?;
-        }
-        tokio::fs::copy(&from, &to).await?;
-        adopt(&to);
-        let mode = std::fs::metadata(&to)?.permissions().mode();
-        if mode & 0o6000 != 0 {
-            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode & 0o1777))?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir<'a>(
-    from: &'a Path,
-    to: &'a Path,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Res<()>> + Send + 'a>> {
-    Box::pin(async move {
-        tokio::fs::create_dir_all(to).await?;
-        let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
-        while let Some((src, dst)) = stack.pop() {
-            let mut rd = tokio::fs::read_dir(&src).await?;
-            while let Some(ent) = rd.next_entry().await? {
-                let ft = ent.file_type().await?;
-                let target = dst.join(ent.file_name());
-                if ft.is_dir() {
-                    tokio::fs::create_dir_all(&target).await?;
-                    stack.push((ent.path(), target));
-                } else if ft.is_file() {
-                    tokio::fs::copy(ent.path(), &target).await?;
-                }
-            }
-        }
+    let (src, name) = hold(&from)?;
+    let (parent, new) = split(&to)?;
+    let (dst, new) = (make_dirs(parent)?, new.to_os_string());
+    tokio::task::spawn_blocking(move || -> Res<()> {
+        let stage = Stage::new(dst)?;
+        copy_entry(&src, &name, &stage.dir, &new, 0)?;
+        settle(&stage.dir.path(), folder_owner(&stage.parent.path()))?;
+        std::fs::rename(stage.dir.at(&new), stage.parent.at(&new))?;
         Ok(())
     })
+    .await
+    .map_err(|e| AppError::bad(e.to_string()))?
+}
+
+/// Copy folders and files; links and devices are left out.
+fn copy_entry(from: &Held, name: &OsStr, to: &Held, new: &OsStr, depth: usize) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let (src, dst) = (from.at(name), to.at(new));
+    let ft = src.symlink_metadata()?.file_type();
+    if ft.is_dir() {
+        deep(depth)?;
+        let src = from.sub(name)?;
+        std::fs::create_dir(&dst)?;
+        let dst = to.sub(new)?;
+        for e in std::fs::read_dir(src.path())? {
+            let n = e?.file_name();
+            copy_entry(&src, &n, &dst, &n, depth + 1)?;
+        }
+    } else if ft.is_file() {
+        let mut r = open_regular(&src)?;
+        let mode = r.metadata()?.permissions().mode() & 0o777;
+        let mut w = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&dst)?;
+        std::io::copy(&mut r, &mut w)?;
+        w.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 pub async fn tree(fs: &Fs, rel: &str, max_depth: usize) -> Res<Vec<FileEntry>> {
@@ -551,6 +540,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_that_was_swapped_is_not_used() {
+        let (fs, dir) = temp_fs("swap");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::create_dir_all(root.join("victim")).unwrap();
+        let dir = resolve(&fs, "in").unwrap().1;
+        let held = Held::real(&dir).unwrap();
+        std::fs::rename(&dir, root.join("old")).unwrap();
+        std::os::unix::fs::symlink(root.join("victim"), &dir).unwrap();
+        // The open folder is still the old one; the name is refused.
+        std::fs::write(held.at("f"), "x").unwrap();
+        assert!(root.join("old/f").exists() && !root.join("victim/f").exists());
+        assert!(open_new(&dir.join("g"), false).is_err() && open_read(&dir.join("f")).is_err());
+        assert!(!root.join("victim/g").exists());
+    }
+
+    #[tokio::test]
+    async fn copies_and_archives_keep_the_content() {
+        let (fs, dir) = temp_fs("trip");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("a/-n/deep")).unwrap();
+        std::fs::write(root.join("a/-n/deep/f"), "text").unwrap();
+        copy_path(&fs, "a", "x/y/b").await.unwrap();
+        archive(&fs, &["x/y/b/-n".into()], "out/z.tar.gz").await.unwrap();
+        extract(&fs, "out/z.tar.gz", "new/place").await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("new/place/-n/deep/f")).unwrap(), "text");
+        assert_eq!(std::fs::read_dir(root.join("new/place")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(root.join("x/y")).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn create_only_refuses_existing_file() {
         let (fs, dir) = temp_fs("create-only");
         write_file(&fs, "a.txt", b"one", false).await.unwrap();
@@ -584,40 +604,126 @@ pub fn adopt(path: &Path) {
     }
 }
 
+/// A folder that stays the same one while it is used. Whoever owns a website
+/// can rename its folders or put links in their place at any moment, also
+/// between a check and the use of a path. Paths made with [`Held::at`] go
+/// through the open folder, so such a swap leads nowhere.
+pub struct Held(std::fs::File);
+
+impl Held {
+    fn open(path: &Path, flags: i32) -> std::io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | flags).open(path).map(Self)
+    }
+    /// Open a resolved path and make sure that no link led somewhere else.
+    pub fn real(path: &Path) -> std::io::Result<Self> {
+        let h = Self::open(path, libc::O_DIRECTORY)?;
+        if std::fs::read_link(h.path())? != path {
+            return Err(std::io::Error::other("the folder was changed at the same moment; try again"));
+        }
+        Ok(h)
+    }
+    pub fn path(&self) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        format!("/proc/self/fd/{}", self.0.as_raw_fd()).into()
+    }
+    pub fn at(&self, name: impl AsRef<OsStr>) -> PathBuf {
+        self.path().join(name.as_ref())
+    }
+    fn sub(&self, name: &OsStr) -> std::io::Result<Self> {
+        Self::open(&self.at(name), libc::O_DIRECTORY)
+    }
+}
+
+fn split(path: &Path) -> std::io::Result<(&Path, &OsStr)> {
+    path.parent().zip(path.file_name()).ok_or_else(|| std::io::Error::other("this is not possible for the root folder"))
+}
+/// The folder around a resolved path, and the name inside it.
+fn hold(path: &Path) -> std::io::Result<(Held, OsString)> {
+    let (dir, name) = split(path)?;
+    Ok((Held::real(dir)?, name.to_os_string()))
+}
+
+/// Folders inside each other keep one file open each.
+fn deep(depth: usize) -> std::io::Result<()> {
+    if depth > 200 { Err(std::io::Error::other("too many folders inside each other")) } else { Ok(()) }
+}
+
+/// A closed folder next to where the result goes. Only this process gets in,
+/// so what is prepared there cannot be exchanged. Removed when dropped.
+struct Stage {
+    parent: Held,
+    name: OsString,
+    dir: Held,
+}
+impl Stage {
+    fn new(parent: Held) -> std::io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let name = OsString::from(format!(".rspanel-{:016x}", rand::random::<u64>()));
+        std::fs::DirBuilder::new().mode(0o700).create(parent.at(&name))?;
+        let dir = parent.sub(&name)?;
+        let m = dir.path().metadata()?;
+        if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other("the folder was changed at the same moment; try again"));
+        }
+        Ok(Self { parent, name, dir })
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.parent.at(&self.name));
+    }
+}
+
 /// Create the missing folders of a path; new ones get their parent's owner.
-fn make_dirs(path: &Path) -> std::io::Result<()> {
-    if path.is_dir() {
-        return Ok(());
+fn make_dirs(path: &Path) -> std::io::Result<Held> {
+    match Held::real(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        r => return r,
     }
-    if let Some(p) = path.parent() {
-        make_dirs(p)?;
-    }
-    match std::fs::create_dir(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+    let (dir, name) = split(path)?;
+    let dir = make_dirs(dir)?;
+    match std::fs::create_dir(dir.at(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         r => {
             r?;
-            adopt(path);
-            Ok(())
+            adopt(&dir.at(name));
         }
     }
+    dir.sub(name)
 }
 
 /// Open a file for writing without following a link that took its place after
 /// the path was checked.
 pub fn open_new(path: &Path, must_be_new: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    if let Some(p) = path.parent() {
-        make_dirs(p)?;
-    }
-    let new = !there(path);
+    let (dir, name) = split(path)?;
+    let dir = make_dirs(dir)?;
+    let path = dir.at(name);
+    let new = !there(&path);
     let mut o = std::fs::OpenOptions::new();
     o.write(true).custom_flags(libc::O_NOFOLLOW);
     if must_be_new { o.create_new(true) } else { o.create(true).truncate(true) };
-    let f = o.open(path)?;
-    if new {
-        adopt(path);
+    let f = o.open(&path)?;
+    if let (true, Some((u, g))) = (new, folder_owner(&dir.path())) {
+        let _ = std::os::unix::fs::fchown(&f, Some(u), Some(g));
     }
     Ok(f)
+}
+
+/// Not a link, and not a pipe that would wait forever.
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("this is not a file"));
+    }
+    Ok(f)
+}
+/// Open a resolved path for reading.
+pub fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
+    let (dir, name) = hold(path)?;
+    open_regular(&dir.at(name))
 }
 
 /// Owner and safe modes for a tree that was just written: no set-user-ID or
@@ -644,18 +750,20 @@ fn settle(dir: &Path, owner: Option<(u32, u32)>) -> std::io::Result<()> {
 
 /// Move everything in `from` into `to`. Real folders are merged; files and
 /// links with the same name are replaced.
-fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
-    for e in std::fs::read_dir(from)? {
+fn merge(from: &Held, to: &Held, depth: usize) -> std::io::Result<()> {
+    deep(depth)?;
+    for e in std::fs::read_dir(from.path())? {
         let e = e?;
-        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let name = e.file_name();
+        let (src, dst) = (from.at(&name), to.at(&name));
         let old = dst.symlink_metadata().ok().map(|m| m.file_type());
         match (e.file_type()?.is_dir(), old) {
-            (true, Some(o)) if o.is_dir() => merge(&src, &dst)?,
+            (true, Some(o)) if o.is_dir() => merge(&from.sub(&name)?, &to.sub(&name)?, depth + 1)?,
             (true, Some(_)) => {
                 std::fs::remove_file(&dst)?;
                 std::fs::rename(&src, &dst)?;
             }
-            (false, Some(o)) if o.is_dir() => return Err(std::io::Error::other(format!("{} is a folder here but a file in the archive", dst.display()))),
+            (false, Some(o)) if o.is_dir() => return Err(std::io::Error::other(format!("{} is a folder here but a file in the archive", name.to_string_lossy()))),
             _ => std::fs::rename(&src, &dst)?,
         }
     }
@@ -674,46 +782,42 @@ pub async fn archive(fs: &Fs, paths: &[String], dest_rel: &str) -> Res<String> {
     if paths.is_empty() {
         return Err(AppError::bad("select at least one file or folder"));
     }
-    // Names come from whoever fills the folder: "--" and "--force-local" keep
-    // tar from reading one as an option or as a remote host.
-    // Validate every source and collect paths relative to the root so tar
-    // never sees an absolute path or `..`.
-    let mut rels: Vec<String> = Vec::new();
+    // tar works inside the folder that holds the entries, which stays open, so
+    // it never walks a path that could be changed meanwhile.
+    let mut from: Option<PathBuf> = None;
+    let mut names: Vec<OsString> = Vec::new();
     for p in paths {
         let (_, src) = resolve_entry(fs, p)?;
         if !there(&src) {
             return Err(AppError::bad(format!("not found: {p}")));
         }
         fs.whole(&src)?;
-        if src == dest {
-            return Err(AppError::bad("cannot archive the destination into itself"));
-        }
-        let rel = src
-            .strip_prefix(&root)
-            .map_err(|_| AppError::bad("path outside the managed root"))?
-            .to_string_lossy()
-            .to_string();
-        if rel.is_empty() {
+        if src == root {
             return Err(AppError::bad("cannot archive the managed root itself"));
         }
-        rels.push(rel);
+        let (dir, name) = split(&src)?;
+        if from.get_or_insert_with(|| dir.to_path_buf()) != dir {
+            return Err(AppError::bad("select files and folders that are in the same folder"));
+        }
+        // "./" keeps tar from reading a name as an option.
+        let mut n = OsString::from("./");
+        n.push(name);
+        names.push(n);
     }
-    let dest_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "archive.tar.gz".into());
-    let mut args: Vec<String> = vec!["--force-local".into(), "-czf".into(), format!("./{dest_name}"), "-C".to_string(), root.to_string_lossy().to_string(), "--".into()];
-    args.extend(rels.clone());
-    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    // tar writes relative to dest's parent directory.
-    let parent = dest.parent().unwrap_or(&root);
-    let out = crate::model::cmd::run_in(parent, "tar", &refs, Duration::from_secs(300)).await?;
-    if !out.success {
-        let _ = tokio::fs::remove_file(&dest).await;
-        return Err(AppError::bad(format!("tar failed: {}", out.error_text())));
+    let from = Held::real(&from.expect("at least one path"))?;
+    let out = open_new(&dest, true)?;
+    let mut args: Vec<&OsStr> = ["-czf", "-", "--"].map(OsStr::new).to_vec();
+    args.extend(names.iter().map(OsString::as_os_str));
+    let done = crate::model::cmd::run_files(&from.path(), "tar", &args, None, Some(out), Duration::from_secs(300)).await;
+    let problem = match done {
+        Ok(o) if o.success => return Ok(dest_rel.trim_matches('/').to_string()),
+        Ok(o) => AppError::bad(format!("tar failed: {}", o.error_text())),
+        Err(e) => e,
+    };
+    if let Ok((dir, name)) = hold(&dest) {
+        let _ = std::fs::remove_file(dir.at(name));
     }
-    adopt(&dest);
-    Ok(dest_rel.trim_matches('/').to_string())
+    Err(problem)
 }
 
 /// Extract an archive (`.tar.gz`, `.tgz`, `.tar`, `.zip`) into a folder under
@@ -742,11 +846,14 @@ pub async fn extract(fs: &Fs, archive_rel: &str, dest_rel: &str) -> Res<String> 
     }
     // Refuse archives containing absolute or parent entries before touching disk.
     let zip = lower.ends_with(".zip");
-    let src_s = src.to_string_lossy().to_string();
+    // The programs get the open file, not a name that could change.
+    let src = open_read(&src)?;
+    const FILE: &str = "/proc/self/fd/0";
+    let here = Path::new("/");
     let listing = if zip {
-        crate::model::cmd::run("unzip", &["-Z1", &src_s], Duration::from_secs(60)).await?
+        crate::model::cmd::run_files(here, "unzip", &["-Z1", FILE], Some(src.try_clone()?), None, Duration::from_secs(60)).await?
     } else {
-        crate::model::cmd::run("tar", &["--force-local", "-tf", &src_s], Duration::from_secs(300)).await?
+        crate::model::cmd::run_files(here, "tar", &["-tf", FILE], Some(src.try_clone()?), None, Duration::from_secs(300)).await?
     };
     if !listing.success {
         return Err(AppError::bad(format!("cannot read archive: {}", listing.error_text())));
@@ -754,39 +861,24 @@ pub async fn extract(fs: &Fs, archive_rel: &str, dest_rel: &str) -> Res<String> 
     if let Some(e) = listing.stdout.lines().map(str::trim).find(|e| e.starts_with('/') || e.split('/').any(|c| c == "..")) {
         return Err(AppError::bad(format!("archive contains an unsafe path: {e}")));
     }
-    let fresh = !there(&dest);
-    tokio::fs::create_dir_all(&dest).await?;
-    if fresh {
-        adopt(&dest);
-    }
     // Unpack into a closed folder first and move the result into place, so
     // links that are already in the destination are replaced, never followed.
-    let stage = dest.join(format!(".rspanel-extract-{:016x}", rand::random::<u64>()));
-    std::fs::create_dir(&stage)?;
-    let result = async {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700))?;
-        let stage_s = stage.to_string_lossy().to_string();
-        let limit = Duration::from_secs(600);
-        let out = if zip {
-            crate::model::cmd::run("unzip", &["-o", "-q", &src_s, "-d", &stage_s], limit).await?
-        } else {
-            crate::model::cmd::run("tar", &["--force-local", "--no-same-owner", "--no-same-permissions", "-xf", &src_s, "-C", &stage_s], limit).await?
-        };
-        if !out.success {
-            return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
-        }
-        let (stage, dest) = (stage.clone(), dest.clone());
-        tokio::task::spawn_blocking(move || {
-            settle(&stage, folder_owner(&dest))?;
-            merge(&stage, &dest)
-        })
-        .await
-        .map_err(|e| AppError::bad(e.to_string()))?
-        .map_err(|e| AppError::bad(format!("extract failed: {e}")))
+    let stage = Stage::new(make_dirs(&dest)?)?;
+    let limit = Duration::from_secs(600);
+    let out = if zip {
+        crate::model::cmd::run_files(&stage.dir.path(), "unzip", &["-o", "-q", FILE], Some(src), None, limit).await?
+    } else {
+        crate::model::cmd::run_files(&stage.dir.path(), "tar", &["--no-same-owner", "--no-same-permissions", "-xf", FILE], Some(src), None, limit).await?
+    };
+    if !out.success {
+        return Err(AppError::bad(format!("extract failed: {}", out.error_text())));
     }
-    .await;
-    let _ = tokio::fs::remove_dir_all(&stage).await;
-    result?;
+    tokio::task::spawn_blocking(move || {
+        settle(&stage.dir.path(), folder_owner(&stage.parent.path()))?;
+        merge(&stage.dir, &stage.parent, 0)
+    })
+    .await
+    .map_err(|e| AppError::bad(e.to_string()))?
+    .map_err(|e| AppError::bad(format!("extract failed: {e}")))?;
     Ok(dest_rel.trim_matches('/').to_string())
 }

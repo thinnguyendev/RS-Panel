@@ -367,7 +367,7 @@ pub fn helper(args: &[String]) -> ! {
         match mode.as_str() {
             "op" => files::run(&req.fs, req.op.ok_or_else(|| AppError::bad("no operation"))?).await.map(Some),
             "out" => {
-                let mut f = tokio::fs::File::open(files::resolve(&req.fs, &req.path)?.1).await?;
+                let mut f = tokio::fs::File::from_std(files::open_read(&files::resolve(&req.fs, &req.path)?.1)?);
                 let mut out = tokio::io::stdout();
                 tokio::io::copy(&mut f, &mut out).await?;
                 out.flush().await?;

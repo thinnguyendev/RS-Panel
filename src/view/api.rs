@@ -55,7 +55,8 @@ pub async fn auth_status(
         "authenticated": authenticated,
         "sub": account.is_some_and(|a| a.sub),
         "passkeys": crate::model::passkey::rp_id(&headers).is_some_and(|rp| state.db.has_passkeys(&rp).unwrap_or(false)),
-        "version": env!("CARGO_PKG_VERSION"),
+        // Strangers need not know which release this is.
+        "version": if authenticated { env!("CARGO_PKG_VERSION") } else { "" },
         "hostname": sysinfo::System::host_name().unwrap_or_default(),
         "timezone": crate::model::prefs::effective_timezone(&state),
     })))
@@ -86,6 +87,7 @@ pub async fn health(State(state): State<SharedState>, _user: AuthUser) -> Res<Js
         "timezone": crate::model::prefs::effective_timezone(&state),
         "server_timezone": crate::model::prefs::server_timezone(),
         "docker": docker,
+        "update": if crate::model::access::sub().is_none() { crate::model::update::offered(&state) } else { None },
         "caddy": {
             "installed": caddy.installed,
             "running": caddy.running,
@@ -332,7 +334,7 @@ fn proof(state: &SharedState, user: &AuthUser, r: &ProofReq) -> Res<crate::model
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong codes. Try again in {m} min.")));
     }
     if second::check(state, &u, &r.code)?.is_none() {
-        guard.fail(&policy, &key);
+        guard.fail(&policy, &key, "");
         return Err(AppError::bad("this code is not right, or it has expired"));
     }
     guard.clear(&key);
@@ -885,7 +887,7 @@ pub async fn files_download(State(state): State<SharedState>, _user: AuthUser, Q
     let fs = files::Fs::for_request(&state)?;
     let body = match crate::model::access::sub() {
         Some(a) => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(crate::model::isolate::file_out(&state, &a, &fs, &q.path).await?)),
-        None => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(tokio::fs::File::open(files::resolve(&fs, &q.path)?.1).await?)),
+        None => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(files::open_read(&files::resolve(&fs, &q.path)?.1)?))),
     };
     let name = q.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
     let mime = mime_guess::from_path(&name).first_raw().unwrap_or("application/octet-stream");
@@ -999,17 +1001,25 @@ fn ws_admin(state: &SharedState, headers: &HeaderMap) -> Result<AuthUser, Respon
     }
 }
 
+/// Whether the session that opened a connection may still use it.
+fn still_admin(state: &SharedState, headers: &HeaderMap) -> impl Fn() -> bool + use<> {
+    let (state, token) = (state.clone(), http::token_from_headers(headers).unwrap_or_default());
+    move || state.sessions.get(&token).is_some_and(|s| matches!(state.db.account(s.user_id), Ok(Some(a)) if !a.sub))
+}
+
 pub async fn ws_metrics(State(state): State<SharedState>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
     match ws_admin(&state, &headers) {
-        Ok(_) => ws.on_upgrade(crate::model::terminal::ws_dashboard),
+        Ok(_) => {
+            let allowed = still_admin(&state, &headers);
+            ws.on_upgrade(move |socket| crate::model::terminal::ws_dashboard(socket, allowed))
+        }
         Err(r) => r,
     }
 }
 
 #[derive(Deserialize)]
 pub struct TermQuery {
-    /// Folder to start in, as the file manager names it.
-    dir: Option<String>,
+    id: String,
 }
 
 pub async fn ws_terminal(State(state): State<SharedState>, headers: HeaderMap, Query(q): Query<TermQuery>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
@@ -1017,13 +1027,38 @@ pub async fn ws_terminal(State(state): State<SharedState>, headers: HeaderMap, Q
         Ok(u) => u,
         Err(r) => return r,
     };
-    let root = crate::model::rootmode::load(&state).terminal;
-    let dir = match q.dir.map(|d| crate::model::files::folder(&state, &d)).transpose() {
-        Ok(d) => d,
+    let shell = match crate::model::terminal::attachable(who.id, &q.id) {
+        Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    let detail = [root.then_some("root"), dir.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" in ");
-    let _ = state.db.audit(&who.username, "terminal_open", &detail);
-    let user = state.terminal_user.clone();
-    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, user, root, dir))
+    let allowed = still_admin(&state, &headers);
+    ws.on_upgrade(move |socket| crate::model::terminal::ws_terminal(socket, shell, allowed))
+}
+
+pub async fn terminals(user: AuthUser) -> Json<Value> {
+    Json(crate::model::terminal::list(user.id))
+}
+
+#[derive(Deserialize)]
+pub struct TermOpenReq {
+    /// Folder to start in, as the file manager names it.
+    dir: Option<String>,
+    #[serde(default)]
+    keep: bool,
+}
+
+pub async fn terminal_open(State(state): State<SharedState>, user: AuthUser, Json(r): Json<TermOpenReq>) -> Res<Json<Value>> {
+    let t = crate::model::terminal::open(&state, user.id, r.dir, r.keep)?;
+    let detail = [(t["root"] == true).then_some("root"), t["dir"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" in ");
+    let _ = state.db.audit(&user.username, "terminal_open", &detail);
+    Ok(Json(t))
+}
+
+pub async fn terminal_change(user: AuthUser, Path(id): Path<String>, Json(r): Json<crate::model::terminal::Change>) -> Res<Json<Value>> {
+    Ok(Json(crate::model::terminal::change(user.id, &id, r)?))
+}
+
+pub async fn terminal_close(user: AuthUser, Path(id): Path<String>) -> Res<Json<Value>> {
+    crate::model::terminal::close(user.id, &id).await?;
+    Ok(Json(json!({ "ok": true })))
 }

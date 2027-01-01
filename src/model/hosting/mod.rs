@@ -172,6 +172,7 @@ fn write_meta(state: &State, sites: &[Site]) -> Res<()> {
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(sites)?)?;
+    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
 }
@@ -298,7 +299,7 @@ pub fn domain_in_use(state: &State, domain: &str, except: &str) -> Res<bool> {
 
 fn free_domains(state: &State, domains: &[&String], except: &str) -> Res<()> {
     for d in domains {
-        if domain_in_use(state, d, except)? {
+        if domain_in_use(state, d, except)? || crate::model::access::sub().is_some() && crate::model::gateway::panel_name(state, d) {
             return Err(AppError::bad(format!("{d} is already used on this server")));
         }
     }
@@ -337,6 +338,18 @@ fn php_include(h: &HostingCfg, version: &str) -> String {
 }
 
 /// Render a complete vhost for the site. Static/PHP/proxy/redirect modes.
+/// "http2 on" exists since Nginx 1.25.1; distributions still ship older ones.
+fn listen_tls(nginx: &str) -> &'static str {
+    let v = std::process::Command::new(nginx).arg("-v").output().map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
+    if new_http2(&v) { "    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n" } else { "    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n" }
+}
+fn new_http2(version: &str) -> bool {
+    let v = version.rsplit('/').next().unwrap_or("");
+    let n: Vec<u32> = v.split(|c: char| !c.is_ascii_digit()).map_while(|p| p.parse().ok()).take(3).collect();
+    // Without an answer, assume a current one.
+    n.len() < 3 || n >= vec![1, 25, 1]
+}
+
 pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
     let h = hosting(state)?;
     if !valid_domain(&site.name) {
@@ -389,7 +402,8 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         let cert_file = cert.join("fullchain.pem");
         let key_file = cert.join("privkey.pem");
         out.push_str("# SSL site\n");
-        out.push_str("server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
+        out.push_str("server {\n");
+        out.push_str(listen_tls(&h.nginx_bin));
         out.push_str(&format!("    server_name {server_names};\n"));
         out.push_str(&format!("    root {};\n{links}", site.root));
         out.push_str(&format!("    location ^~ /.well-known/acme-challenge/ {{\n        root {acme};\n"));
@@ -400,7 +414,10 @@ pub fn render_vhost(state: &State, site: &Site) -> Res<String> {
         out.push_str("    ssl_prefer_server_ciphers on;\n");
         out.push_str("    ssl_session_cache shared:SSL:10m;\n");
         out.push_str("    ssl_session_timeout 10m;\n");
-        out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n");
+        // It forbids visitors to go past a warning, which a self-signed certificate always has.
+        if site.ssl_mode != "self" {
+            out.push_str("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n");
+        }
         out.push_str(if site.kind == "php" { "    index index.php index.html index.htm;\n\n" } else { "    index index.html index.htm index.php;\n\n" });
         out.push_str(&locations);
         out.push_str(&render_logs(h, &site.name));
@@ -504,7 +521,7 @@ pub fn render_state_vhost(state: &State, site: &Site) -> Res<String> {
     out.push_str("server {\n");
     out.push_str("    listen 80;\n    listen [::]:80;\n");
     if has_cert {
-        out.push_str("    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
+        out.push_str(listen_tls(&h.nginx_bin));
     }
     out.push_str(&format!("    server_name {};\n", domains.join(" ")));
     if has_cert {
@@ -1115,26 +1132,6 @@ pub async fn set_aliases(state: &State, name: &str, aliases: Vec<String>) -> Res
     Ok(updated)
 }
 
-/// Store a certificate (PEM content) for a site. Used when deploying a saved
-/// or externally issued certificate from the SSL screen.
-pub async fn save_cert(state: &State, name: &str, fullchain: &str, key: &str) -> Res<()> {
-    let name = norm_domain(name);
-    if !valid_domain(&name) {
-        return Err(AppError::bad("invalid site name"));
-    }
-    let h = hosting(state)?;
-    let dir = cert_dir(h, &name);
-    tokio::fs::create_dir_all(&dir).await?;
-    tokio::fs::write(dir.join("fullchain.pem"), fullchain).await?;
-    tokio::fs::write(dir.join("privkey.pem"), key).await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = tokio::fs::set_permissions(dir.join("privkey.pem"), std::fs::Permissions::from_mode(0o600)).await;
-    }
-    Ok(())
-}
-
 /// Site status for the UI: certificate expiry, vhost presence, last access log
 /// modification time.
 pub fn site_status(state: &State, site: &Site) -> Value {
@@ -1148,6 +1145,9 @@ pub fn site_status(state: &State, site: &Site) -> Value {
         "has_cert": cert_info.is_some(),
         "cert": cert_info,
         "cert_error": cert_error,
+        "cert_kind": crate::model::certs::site_kind(state, site),
+        "cert_failed": crate::model::ssl::tries(state).get(&site.name),
+        "cert_next": crate::model::certs::next_try(state, &site.name),
         "log": h.map(|h| Path::new(&h.logs_dir).join(format!("{}.log", site.name)).exists()).unwrap_or(false),
     })
 }
@@ -1171,6 +1171,10 @@ pub fn cert_details(path: &Path) -> (Option<Value>, Option<String>) {
             if let x509_parser::extensions::GeneralName::DNSName(d) = name {
                 sans.push(d.to_string());
             }
+            if let x509_parser::extensions::GeneralName::IPAddress(b) = name {
+                let ip = <[u8; 4]>::try_from(*b).map(std::net::IpAddr::from).or_else(|_| <[u8; 16]>::try_from(*b).map(std::net::IpAddr::from));
+                sans.extend(ip.map(|i| i.to_string()));
+            }
         }
     }
     let issuer = cert
@@ -1186,6 +1190,7 @@ pub fn cert_details(path: &Path) -> (Option<Value>, Option<String>) {
             "days_left": (not_after - now) / 86400,
             "sans": sans,
             "issuer": issuer,
+            "self_signed": cert.issuer() == cert.subject(),
         })),
         None,
     )
@@ -1209,6 +1214,13 @@ mod tests {
         assert_eq!(s.root, "/www/wwwroot/a.example.com");
         assert!(s.ssl);
         assert!(s.proxy);
+    }
+
+    #[test]
+    fn http2_fits_the_installed_nginx() {
+        for (v, new) in [("nginx version: nginx/1.18.0 (Ubuntu)\n", false), ("nginx version: nginx/1.24.0 (Ubuntu)\n", false), ("nginx version: nginx/1.25.0\n", false), ("nginx version: nginx/1.25.1\n", true), ("nginx version: nginx/1.31.0\n", true), ("", true)] {
+            assert_eq!(new_http2(v), new, "{v}");
+        }
     }
 
     #[test]
