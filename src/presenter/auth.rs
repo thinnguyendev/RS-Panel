@@ -51,7 +51,7 @@ pub async fn login(
     let guard = &state.sessions.guard;
     let policy = guard.sign_in_policy(&state.db);
     let needs_captcha = guard.captcha_needed(&policy, ip) && !guard.has_pass(ip, username);
-    if let Err(minutes) = guard.begin(&policy, ip) {
+    if let Err(minutes) = guard.begin(&policy, ip, username) {
         return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
             format!("Too many failed sign-ins from your address. Try again in {minutes} min."),
@@ -142,7 +142,7 @@ fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str) ->
 pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &crate::model::passkey::Reply, ip: &str, portal: Option<i64>) -> Res<Login> {
     let guard = &state.sessions.guard;
     let policy = guard.policy(&state.db);
-    if let Err(minutes) = guard.begin(&policy, ip) {
+    if let Err(minutes) = guard.begin(&policy, ip, "(passkey)") {
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many failed sign-ins from your address. Try again in {minutes} min.")));
     }
     match crate::model::passkey::finish_login(state, headers, reply) {

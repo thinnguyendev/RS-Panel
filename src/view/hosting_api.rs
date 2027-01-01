@@ -795,7 +795,7 @@ pub async fn site_detail(
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.starts_with(&format!("{}-", site.name)))
+                .filter(|n| n.strip_prefix(&site.name).and_then(|r| r.strip_prefix('-')).and_then(|r| r.split('.').next()).is_some_and(|t| t.len() == 15 && t.chars().all(|c| c.is_ascii_digit() || c == '-')))
                 .collect()
         })
         .unwrap_or_default();

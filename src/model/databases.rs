@@ -214,19 +214,41 @@ pub async fn drop_db(state: &State, name: &str) -> Res<Value> {
     Ok(json!({ "ok": true }))
 }
 
+/// The two engines by their exact names. Whatever else a request says must not
+/// be taken for one of them, because owners are looked up by this name.
+fn check_engine(engine: &str) -> Res<()> {
+    if matches!(engine, "mysql" | "postgres") { Ok(()) } else { Err(AppError::bad("unknown database engine")) }
+}
+
+/// An empty file only root can read, for a dump: its name and path. "a$b" and
+/// "a_b" have the same stem, so a file that is already there may belong to
+/// somebody else; the next second has a free name.
+async fn reserve(state: &State, name: &str) -> Res<(String, std::path::PathBuf)> {
+    let dir = state.cfg.data_path("backups");
+    tokio::fs::create_dir_all(&dir).await?;
+    for _ in 0..8 {
+        let file = format!("{}-{}.sql", dump_stem(name), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+        let path = dir.join(&file);
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).await {
+            Ok(_) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => tokio::time::sleep(Duration::from_millis(400)).await,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(AppError::bad("other backups are being made at this moment; try again"))
+}
+
 /// Dump a database to a file under the backup folder and return its path.
 pub async fn backup(state: &State, name: &str) -> Res<Value> {
     if !valid_db_name(name) {
         return Err(AppError::bad("invalid database name"));
     }
+    crate::model::access::require(state, "mysql", name)?;
     let cfg = state.cfg.mysql.as_ref();
     let user = cfg.map(|c| c.user.as_str()).unwrap_or("root");
     let password = cfg.map(|c| c.password.as_str()).unwrap_or("");
     let env = mysql_env(password);
-    let dir = state.cfg.data_path("backups");
-    tokio::fs::create_dir_all(&dir).await?;
-    let file_name = format!("{}-{}.sql", dump_stem(name), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
-    let path = dir.join(&file_name);
+    let (file_name, path) = reserve(state, name).await?;
     let out = crate::model::cmd::run_env(
         "sh",
         &["-c", &format!("mysqldump -u '{}' --single-transaction --routines --triggers '{}' > '{}'", user, name, path.display())],
@@ -290,10 +312,8 @@ pub async fn backup_pg(state: &State, name: &str) -> Res<Value> {
     if !valid_db_name(name) {
         return Err(AppError::bad("invalid database name"));
     }
-    let dir = state.cfg.data_path("backups");
-    tokio::fs::create_dir_all(&dir).await?;
-    let file_name = format!("{}-{}.sql", dump_stem(name), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
-    let path = dir.join(&file_name);
+    crate::model::access::require(state, "postgres", name)?;
+    let (file_name, path) = reserve(state, name).await?;
     let out = crate::model::cmd::run(
         "sh",
         &["-c", &format!("runuser -u postgres -- pg_dump --clean --if-exists '{}' > '{}'", name, path.display())],
@@ -412,6 +432,8 @@ pub async fn drop_user(state: &State, engine: &str, user: &str, host: &str) -> R
 }
 
 pub async fn tables(state: &State, engine: &str, name: &str) -> Res<Vec<Value>> {
+    check_engine(engine)?;
+    crate::model::access::require(state, engine, name)?;
     if !valid_db_name(name) {
         return Err(AppError::bad("invalid database name"));
     }
@@ -440,6 +462,8 @@ pub async fn tables(state: &State, engine: &str, name: &str) -> Res<Vec<Value>> 
 /// import runs as a background job.
 pub async fn restore(state: &State, admin: &str, engine: &str, name: &str, file: &str) -> Res<crate::model::jobs::Job> {
     use crate::model::jobs::sq;
+    check_engine(engine)?;
+    crate::model::access::require(state, engine, name)?;
     if !valid_db_name(name) {
         return Err(AppError::bad("invalid database name"));
     }
@@ -519,6 +543,10 @@ pub async fn create_new(state: &State, engine: &str, req: CreateDbReq) -> Res<Va
         return Err(AppError::bad("enter a user name for the database: letters, digits, dots, dashes or underscores"));
     }
     check_password(&req.password)?;
+    // Looking whether the name is free and taking it is one step: two accounts
+    // that ask at the same moment must not end up with the same database.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let sql = |a: &str, b: &str| format!("SELECT (SELECT COUNT(*) FROM {a}) + (SELECT COUNT(*) FROM {b});");
     let count = match engine {
         "mysql" => mysql(state, &sql(&format!("information_schema.schemata WHERE schema_name='{name}'"), &format!("mysql.user WHERE user='{user}'"))).await?,
@@ -556,6 +584,8 @@ mod tests {
         assert_eq!(sql_str("a'b"), "'a''b'");
         assert_eq!(sql_str("a\\"), "'a\\\\'");
         assert_eq!(dump_stem("a$b"), "a_b");
+        assert!(check_engine("mysql").is_ok() && check_engine("postgres").is_ok());
+        assert!(check_engine("pg").is_err() && check_engine("MySQL").is_err() && check_engine("").is_err());
         assert!(valid_db_name("shop-1") && !valid_db_name("--all-databases") && !valid_user_name("-x"));
         assert_eq!(grant_pattern("a_b").unwrap(), "`a\\_b`");
         assert!(valid_db_host("%") && valid_db_host("10.0.0.0/255.0.0.0") && !valid_db_host("a'b"));

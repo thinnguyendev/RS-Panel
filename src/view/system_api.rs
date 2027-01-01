@@ -235,7 +235,8 @@ pub async fn backup_upload(State(st): State<SharedState>, u: AuthUser, mut form:
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
         .take(80)
         .collect();
-    let name = format!("upload-{stem}-{}.sql", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    // Unique, or two accounts could get the same name within one second.
+    let name = format!("upload-{stem}-{}-{:08x}.sql", chrono::Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u32>());
     crate::model::access::claim(&st, "backup", &name)?;
     let path = backup::resolve(&st, &name)?;
     let dir = st.cfg.data_path("backups");

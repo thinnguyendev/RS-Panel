@@ -3,6 +3,26 @@
 Every release of RS Panel, newest first. Each entry starts with one sentence, then lists changes under
 the same headings in the same order: New, Improved, Fixed, Security, Good to know.
 
+## 0.11.1 (2027-01-02)
+
+Closes several ways in which a sub account could reach beyond its own websites and databases. Update soon if you have given accounts to other people.
+
+### Fixed
+- **WordPress page**: a website with a broken or unusual `version.php` could make the list wait forever.
+
+### Security
+- **WordPress tools**: when an administrator opened the WordPress settings of a sub account's website, its code ran with the rights of the administrators' websites and could read their files. It now runs as the sub account, with the limits of its websites.
+- **Databases**: a sub account that knew the name of somebody else's PostgreSQL database could see the names and sizes of its tables. Databases and backups made at the same moment by two accounts can no longer be mixed up either.
+- **Website logs**: a website named after another one with `.error` at the end showed that website's error log. Such names are refused, and the logs of a sub account's website are removed together with it, so that the next owner of the name does not see them.
+- **Handing over files**: while the owner of a website's files was being changed, a sub account could swap a folder for a link and have the permissions of a folder elsewhere on the server changed.
+- **Certificates**: for the website of a sub account, a check through your Cloudflare account is only used when your DNS records already send that name to this server.
+- **Wildcard names**: sub accounts can no longer take a name that a `*.` name of somebody else's website already answers for.
+- **Sign-in limit**: several sign-ins at the same moment can no longer be used to reset the count of wrong passwords for another account.
+- **Activity and jobs** stay with an account when it is renamed or deleted; a new account with the old name does not see them.
+
+### Good to know
+- The panel's source now has a guide for security reviews with Claude Code, in `.claude/skills/rspanel-security`.
+
 ## 0.11.0 (2027-01-02)
 
 Update the panel from its own pages, choose how each website and the panel itself get their certificate, and keep terminals running in tabs.

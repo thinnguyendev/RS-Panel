@@ -324,6 +324,7 @@ pub async fn users_rename(State(st): State<SharedState>, u: AuthUser, Path(name)
     let a = find_open(&st, &name)?;
     let new = r.new_username.trim();
     accounts::rename(&st.db, &name, new)?;
+    crate::model::jobs::relabel(&st, &name, new);
     st.sessions.revoke_user(a.id);
     st.db.audit(&u.username, "user_rename", &format!("{name} -> {new}"))?;
     Ok(Json(json!({ "ok": true, "renamed_current": a.id == u.id })))
@@ -366,6 +367,7 @@ pub async fn users_delete(State(st): State<SharedState>, u: AuthUser, Path(name)
         accounts::delete(&st.db, &name)?;
         st.sessions.revoke_user(a.id);
     }
+    crate::model::jobs::relabel(&st, &name, &format!("{name} (deleted)"));
     st.db.audit(&u.username, "user_delete", &format!("{name}{}", if q.purge { " with its data" } else { "" }))?;
     ok()
 }
@@ -481,7 +483,7 @@ pub fn confirm(st: &SharedState, u: &AuthUser, password: &str) -> Res<()> {
     let key = format!("confirm:{}", u.id);
     let guard = &st.sessions.guard;
     let policy = guard.policy(&st.db);
-    if let Err(m) = guard.begin(&policy, &key) {
+    if let Err(m) = guard.begin(&policy, &key, "") {
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong passwords. Try again in {m} min.")));
     }
     if !auth::verify_password(password, &hash) {
@@ -599,12 +601,18 @@ pub async fn my_site_create(State(st): State<SharedState>, u: AuthUser, Json(r):
         state: "active".into(),
         maintenance_message: String::new(),
     };
+    // One at a time, so that a name is not given to two accounts.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     if hosting::domain_in_use(&st, &name, "")? {
         return Err(AppError::bad(format!("{name} is already used on this server")));
     }
     access::claim(&st, "site", &name)?;
+    hosting::drop_logs(&st, &name);
+    let mut ours = false;
     let made: Res<Site> = async {
         let s = hosting::create_site(&st, site, true).await?;
+        ours = true;
         isolate::hand_over(&st, &s, Some(a.id)).await?;
         isolate::sync_php(&st).await?;
         hosting::nginx_reload(&st).await?;
@@ -617,6 +625,11 @@ pub async fn my_site_create(State(st): State<SharedState>, u: AuthUser, Json(r):
             Ok(Json(json!({ "site": s, "status": hosting::site_status(&st, &s) })))
         }
         Err(e) => {
+            if !ours && hosting::all_sites(&st)?.iter().any(|s| s.name == name) {
+                // An administrator took the name at the same moment: it is theirs.
+                st.db.set_owner("site", &name, None)?;
+                return Err(e);
+            }
             // Nothing existed under this name before, so nothing is lost.
             if hosting::delete_site(&st, &name, true).await.is_err() {
                 let _ = tokio::fs::remove_dir_all(&root).await;

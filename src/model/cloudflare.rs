@@ -196,6 +196,23 @@ pub async fn zone_for(state: &State, names: &[String]) -> Option<(String, String
     match ids[..] { [one] => Some((token, one.to_string())), _ => None }
 }
 
+/// Whether every one of these names has an address record of its own in the
+/// zone that leads to this server. A sub account may pick any free name for a
+/// website; only such a record says that the owner of the zone agrees.
+pub async fn leads_here(state: &State, zone_id: &str, names: &[String]) -> bool {
+    let Some(ip) = public_ip(state).await.map(|i| i.to_string()) else { return false };
+    for n in names {
+        let Ok(have) = records(state, zone_id, Some("A"), Some(n)).await else { return false };
+        if !points_to(&have["records"], n, &ip) {
+            return false;
+        }
+    }
+    !names.is_empty()
+}
+fn points_to(records: &Value, name: &str, ip: &str) -> bool {
+    records.as_array().into_iter().flatten().any(|r| r["type"] == "A" && r["content"] == ip && r["name"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(name)))
+}
+
 /// Public IPv4 address of this server: from the configuration, from its own
 /// network card, or behind NAT as Cloudflare sees it.
 pub async fn public_ip(state: &State) -> Option<std::net::Ipv4Addr> {
@@ -562,6 +579,13 @@ pub async fn ensure_site_record(state: &State, domain: &str) -> Res<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_own_record_counts() {
+        let r = json!([{ "type": "A", "name": "*.a.com", "content": "1.2.3.4" }, { "type": "A", "name": "Shop.a.com", "content": "1.2.3.4" }, { "type": "A", "name": "mail.a.com", "content": "9.9.9.9" }]);
+        assert!(points_to(&r, "shop.a.com", "1.2.3.4"));
+        assert!(!points_to(&r, "pay.a.com", "1.2.3.4") && !points_to(&r, "mail.a.com", "1.2.3.4") && !points_to(&Value::Null, "a.com", "1.2.3.4"));
+    }
 
     #[test]
     fn ids_and_types_validate() {

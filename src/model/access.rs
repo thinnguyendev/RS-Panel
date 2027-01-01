@@ -165,6 +165,8 @@ pub fn resource<'a>(seg: &[&'a str]) -> Option<(&'static str, &'a str)> {
         ["sites" | "wordpress", n, ..] => ("site", n),
         ["databases" | "db", "mysql", n, ..] => ("mysql", n),
         ["databases" | "db", "postgres", n, ..] => ("postgres", n),
+        // Any other engine: nobody owns it, so sub accounts are refused.
+        ["databases" | "db", _, n, ..] if *n != "backups" => ("unknown", n),
         ["apps", n, ..] => ("app", n),
         ["docker", "containers", id, ..] => ("container-id", id),
         ["ftp", n, ..] => ("ftp", n),
@@ -265,6 +267,8 @@ mod tests {
         assert_eq!(resource(&["sites", "logs", "a.com"]), Some(("site", "a.com")));
         assert_eq!(resource(&["wordpress", "a.com", "settings"]), Some(("site", "a.com")));
         assert_eq!(resource(&["db", "mysql", "x", "restore"]), Some(("mysql", "x")));
+        assert_eq!(resource(&["db", "pg", "x", "tables"]), Some(("unknown", "x")), "another spelling of the engine must not skip the owner check");
+        assert_eq!(resource(&["databases", "mysql"]), None);
         assert_eq!(resource(&["sites"]), None);
         assert_eq!(decode("a%2Ecom%zz"), "a.com%zz");
     }

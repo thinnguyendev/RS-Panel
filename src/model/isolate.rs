@@ -80,6 +80,7 @@ pub async fn ensure_user(state: &State, id: i64) -> Res<(u32, u32)> {
 
 pub async fn remove_user(state: &State, id: i64) {
     let _ = cmd::outside(&["userdel", &os_user(id)], None, T).await;
+    let _ = cmd::outside(&["rm", "-rf", &format!("/var/cache/rspanel-wp-{}", os_user(id))], None, T).await;
     let _ = tokio::fs::remove_dir_all(home(state, id)).await;
 }
 
@@ -122,26 +123,21 @@ pub async fn hand_over(state: &State, site: &Site, to: Option<i64>) -> Res<()> {
         return Ok(());
     }
     let web = state.cfg.hosting.as_ref().map(|h| h.web_user.clone()).unwrap_or_else(|| "www-data".into());
-    let (owner, mode) = match to {
-        Some(id) => {
-            ensure_user(state, id).await?;
-            // Nginx reads through the group; other accounts get nothing.
-            (format!("{}:{web}", os_user(id)), "u+rwX,g+rX,g-w,o-rwx")
-        }
-        None => (format!("{web}:{web}"), "u+rwX,go+rX,go-w"),
+    let web = ids(&web).await.ok_or_else(|| AppError::bad(format!("the Linux user {web} does not exist")))?;
+    // Nginx reads through the group; other accounts get nothing.
+    let owner = match to {
+        Some(id) => (ensure_user(state, id).await?.0, web.1),
+        None => web,
     };
-    // Neither command follows links inside the tree. Files such as aaPanel's
-    // immutable .user.ini may refuse, which is fine as long as the root changed.
-    let _ = cmd::run("chown", &["-R", "-h", "-P", "--", &owner, &site.root], LONG).await?;
-    let _ = cmd::run("chmod", &["-R", "--", mode, &site.root], LONG).await?;
-    let _ = cmd::run("find", &[&site.root, "-type", "d", "-exec", "chmod", if to.is_some() { "g+s" } else { "g-s" }, "{}", "+"], LONG).await?;
-    use std::os::unix::fs::MetadataExt;
-    let now = std::fs::metadata(&site.root)?.uid();
-    let want = ids(owner.split(':').next().unwrap_or("")).await.map(|i| i.0);
-    if Some(now) != want {
-        return Err(AppError::new(StatusCode::BAD_GATEWAY, format!("could not change the owner of {}", site.root)));
-    }
-    Ok(())
+    let root = PathBuf::from(&site.root);
+    tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::MetadataExt;
+        files::give(&root, owner, to.is_some())?;
+        if std::fs::metadata(&root)?.uid() != owner.0 { Err(std::io::Error::other("it still belongs to somebody else")) } else { Ok(()) }
+    })
+    .await
+    .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, format!("could not change the owner of {}: {e}", site.root)))
 }
 
 // ---------------- PHP ----------------
@@ -157,7 +153,7 @@ pub fn php_code(site: &Site) -> Option<String> {
 }
 
 /// Functions that would let PHP leave its pool.
-const NO_FUNCS: &str = "exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,pcntl_fork,pcntl_signal,putenv,dl,imap_open,link,symlink,posix_kill,posix_setuid,posix_setgid,apache_setenv";
+pub const NO_FUNCS: &str = "exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,pcntl_fork,pcntl_signal,putenv,dl,imap_open,link,symlink,posix_kill,posix_setuid,posix_setgid,apache_setenv";
 
 fn pool(id: i64, code: &str, web: &str, tmp: &str, roots: &[String]) -> String {
     let user = os_user(id);

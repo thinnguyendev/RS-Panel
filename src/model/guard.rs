@@ -126,6 +126,16 @@ struct Failures {
     name: Option<String>,
 }
 
+impl Failures {
+    fn tried(&mut self, name: &str) {
+        match &self.name {
+            Some(n) if n.is_empty() => self.name = Some(name.into()),
+            Some(n) if n != name => self.name = None,
+            _ => {}
+        }
+    }
+}
+
 fn fresh(now: Instant) -> Failures {
     Failures { count: 0, first: now, blocked_until: None, name: Some(String::new()) }
 }
@@ -219,7 +229,7 @@ impl Guard {
     /// Count an attempt before the password is checked, so that many parallel
     /// requests cannot slip in under the limit. Undone by `refund` or `clear`.
     /// `Err` holds the minutes left when the address is blocked.
-    pub fn begin(&self, p: &Policy, ip: &str) -> Result<(), u64> {
+    pub fn begin(&self, p: &Policy, ip: &str, name: &str) -> Result<(), u64> {
         let now = Instant::now();
         let mut map = self.failures.lock().unwrap();
         if map.len() >= MAX_ENTRIES {
@@ -243,6 +253,9 @@ impl Guard {
             return Err(1);
         }
         f.count += 1;
+        // Noted before the answer is known: attempts that are still being
+        // checked must not look like the own typing errors of somebody else.
+        f.tried(name);
         Ok(())
     }
 
@@ -257,11 +270,7 @@ impl Guard {
         }
         let mut map = self.failures.lock().unwrap();
         if let Some(f) = map.get_mut(&bucket(ip)) {
-            match &f.name {
-                Some(n) if n.is_empty() => f.name = Some(name.into()),
-                Some(n) if n != name => f.name = None,
-                _ => {}
-            }
+            f.tried(name);
         }
         match map.get_mut(&bucket(ip)) {
             Some(f) if f.count >= p.max_failures && f.blocked_until.is_none() => {
@@ -487,14 +496,14 @@ mod tests {
     fn blocks_after_the_limit_and_can_be_cleared() {
         let (g, p) = (Guard::default(), policy());
         for i in 0..3 {
-            assert!(g.begin(&p, "203.0.113.9").is_ok());
+            assert!(g.begin(&p, "203.0.113.9", "a").is_ok());
             assert_eq!(g.fail(&p, "203.0.113.9", "a"), i == 2);
         }
-        assert_eq!(g.begin(&p, "203.0.113.9"), Err(15));
-        assert!(g.begin(&p, "203.0.113.10").is_ok(), "other addresses are unaffected");
+        assert_eq!(g.begin(&p, "203.0.113.9", "a"), Err(15));
+        assert!(g.begin(&p, "203.0.113.10", "a").is_ok(), "other addresses are unaffected");
         assert_eq!(g.blocked().len(), 1);
         assert!(g.clear("203.0.113.9"));
-        assert!(g.begin(&p, "203.0.113.9").is_ok());
+        assert!(g.begin(&p, "203.0.113.9", "a").is_ok());
     }
 
     #[test]
@@ -512,7 +521,7 @@ mod tests {
     #[test]
     fn parallel_attempts_cannot_pass_the_limit() {
         let (g, p) = (Guard::default(), policy());
-        let ok = (0..50).filter(|_| g.begin(&p, "203.0.113.9").is_ok()).count();
+        let ok = (0..50).filter(|_| g.begin(&p, "203.0.113.9", "a").is_ok()).count();
         assert_eq!(ok, 3);
     }
 
@@ -520,7 +529,7 @@ mod tests {
     fn missing_code_does_not_count() {
         let (g, p) = (Guard::default(), policy());
         for _ in 0..20 {
-            assert!(g.begin(&p, "203.0.113.9").is_ok());
+            assert!(g.begin(&p, "203.0.113.9", "a").is_ok());
             g.refund("203.0.113.9");
         }
     }
@@ -532,7 +541,7 @@ mod tests {
         assert_eq!(bucket("::ffff:203.0.113.9"), "203.0.113.9");
         let (g, p) = (Guard::default(), policy());
         for _ in 0..3 {
-            let _ = g.begin(&p, "2001:db8::1");
+            let _ = g.begin(&p, "2001:db8::1", "a");
             g.fail(&p, "2001:db8::1", "a");
         }
         let shown = g.blocked()[0]["address"].as_str().unwrap().to_string();
@@ -568,7 +577,7 @@ mod tests {
         let p = Policy { captcha: Provider::Simple, captcha_after: 2, ..Policy::default() };
         assert!(!g.captcha_needed(&p, "1.1.1.1"));
         for _ in 0..2 {
-            let _ = g.begin(&p, "1.1.1.1");
+            let _ = g.begin(&p, "1.1.1.1", "a");
         }
         assert!(g.captcha_needed(&p, "1.1.1.1"));
         assert!(!g.captcha_needed(&p, "2.2.2.2"));
@@ -590,14 +599,27 @@ mod tests {
     fn one_account_cannot_reset_the_count_for_another() {
         let (g, p) = (Guard::default(), Policy::default());
         for _ in 0..3 {
-            g.begin(&p, "9.9.9.9").unwrap();
+            g.begin(&p, "9.9.9.9", "admin").unwrap();
             g.fail(&p, "9.9.9.9", "admin");
         }
-        g.begin(&p, "9.9.9.9").unwrap();
+        g.begin(&p, "9.9.9.9", "mallory").unwrap();
         g.signed_in("9.9.9.9", "mallory");
         assert_eq!(g.failed(&p, "9.9.9.9"), 3);
-        g.begin(&p, "9.9.9.9").unwrap();
+        g.begin(&p, "9.9.9.9", "admin").unwrap();
         g.signed_in("9.9.9.9", "admin");
-        assert_eq!(g.failed(&p, "9.9.9.9"), 0);
+        assert_eq!(g.failed(&p, "9.9.9.9"), 3, "two names were tried, so nothing is forgiven");
+        // Guesses that are still being checked count as well.
+        g.begin(&p, "8.8.8.8", "admin").unwrap();
+        g.begin(&p, "8.8.8.8", "mallory").unwrap();
+        g.signed_in("8.8.8.8", "mallory");
+        assert_eq!(g.failed(&p, "8.8.8.8"), 1);
+        // Own typing errors are forgiven.
+        for _ in 0..3 {
+            g.begin(&p, "7.7.7.7", "admin").unwrap();
+            g.fail(&p, "7.7.7.7", "admin");
+        }
+        g.begin(&p, "7.7.7.7", "admin").unwrap();
+        g.signed_in("7.7.7.7", "admin");
+        assert_eq!(g.failed(&p, "7.7.7.7"), 0);
     }
 }

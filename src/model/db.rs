@@ -275,6 +275,9 @@ impl Db {
         if taken.is_some() {
             return Err(AppError::bad("username already exists"));
         }
+        // The activity log goes by name: it follows the account, so that the
+        // next one with the old name does not see it.
+        c.execute("UPDATE audit SET user=?1 WHERE user=(SELECT username FROM users WHERE id=?2)", params![new_username, user_id])?;
         c.execute(
             "UPDATE users SET username=? WHERE id=?",
             params![new_username, user_id],
@@ -286,6 +289,7 @@ impl Db {
     /// remaining account, so the panel can never lock itself out.
     pub fn delete_user(&self, user_id: i64) -> Res<()> {
         let c = self.conn.lock().unwrap();
+        c.execute("UPDATE audit SET user=user || ' (deleted)' WHERE user=(SELECT username FROM users WHERE id=?)", params![user_id])?;
         c.execute("DELETE FROM users WHERE id=?", params![user_id])?;
         Ok(())
     }
@@ -726,7 +730,9 @@ mod tests {
 
         // Rename, and refuse to collide with an existing name.
         db.create_user("other", "hash-c").unwrap();
+        db.audit("admin", "login", "").unwrap();
         db.rename_user(id, "ops").unwrap();
+        assert_eq!(db.audit_tail(5).unwrap()[0]["user"], "ops", "the log follows the new name");
         assert!(db.find_user("admin").unwrap().is_none());
         assert!(db.find_user("ops").unwrap().is_some());
         assert!(db.rename_user(id, "other").is_err());

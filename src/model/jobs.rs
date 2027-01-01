@@ -183,6 +183,19 @@ fn ids(state: &State) -> Vec<String> {
     ids
 }
 
+/// Jobs are shown to the account with this name, so they follow a new name and
+/// do not stay behind for the next account that gets the old one.
+pub fn relabel(state: &State, old: &str, new: &str) {
+    for id in ids(state) {
+        let file = dir(state).join(format!("{id}.json"));
+        let job = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok());
+        if let Some(mut j) = job.filter(|j| j.user == old) {
+            j.user = new.into();
+            let _ = serde_json::to_vec(&j).map(|b| std::fs::write(&file, b));
+        }
+    }
+}
+
 async fn prune(state: &State) {
     let dir = dir(state);
     for id in ids(state).into_iter().skip(KEEP) {

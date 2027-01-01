@@ -297,7 +297,31 @@ pub fn domain_in_use(state: &State, domain: &str, except: &str) -> Res<bool> {
         || crate::model::gateway::uses_domain(state, domain)?)
 }
 
+/// "*.example.com" also answers for everything below example.com.
+fn covers(pattern: &str, domain: &str) -> bool {
+    pattern.strip_prefix('*').is_some_and(|rest| rest.starts_with('.') && domain.len() > rest.len() && domain.ends_with(rest))
+}
+
+/// Whether a wildcard name of somebody else's website already answers for it.
+fn covered(state: &State, domain: &str, account: i64) -> Res<bool> {
+    let owners = state.db.owners("site")?;
+    Ok(all_sites(state)?.iter().filter(|s| owners.get(&s.name).is_none_or(|o| o.0 != account)).any(|s| std::iter::once(&s.name).chain(&s.aliases).any(|n| covers(n, domain))))
+}
+
+/// The log of errors of "a.com" is a.com.error.log, which would be the log of
+/// visitors of a website called "a.com.error".
+fn check_name(name: &str) -> Res<()> {
+    if name.ends_with(".error") { Err(AppError::bad("names that end in .error cannot be used for a website")) } else { Ok(()) }
+}
+
 fn free_domains(state: &State, domains: &[&String], except: &str) -> Res<()> {
+    if let Some(a) = crate::model::access::sub() {
+        for d in domains {
+            if covered(state, d, a.id)? {
+                return Err(AppError::bad(format!("{d} is already used on this server")));
+            }
+        }
+    }
     for d in domains {
         if domain_in_use(state, d, except)? || crate::model::access::sub().is_some() && crate::model::gateway::panel_name(state, d) {
             return Err(AppError::bad(format!("{d} is already used on this server")));
@@ -837,6 +861,7 @@ pub async fn create_site(state: &State, mut site: Site, create_root: bool) -> Re
         site.root.trim().trim_end_matches('/').to_string()
     };
     validate_site_input(&site)?;
+    check_name(&site.name)?;
     site_folder(state, &site.root)?;
     keep_private(state, &site.root)?;
     if find_site(state, &site.name)?.is_some() {
@@ -917,6 +942,22 @@ pub async fn update_site(state: &State, name: &str, mut updated: Site) -> Res<Si
     Ok(updated)
 }
 
+/// Whether a file name is a log of this website, or an older part of one.
+fn is_log_of(file: &str, name: &str) -> bool {
+    let rest = file.strip_prefix(name).and_then(|r| r.strip_prefix(".error").filter(|r| r.starts_with(".log")).unwrap_or(r).strip_prefix(".log"));
+    rest.is_some_and(|r| r.is_empty() || r.starts_with(['.', '-']) && r.strip_suffix(".gz").unwrap_or(r).chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-')))
+}
+
+/// Remove what visitors did on a website, before its name can go to somebody else.
+pub fn drop_logs(state: &State, name: &str) {
+    let Some(h) = state.cfg.hosting.as_ref() else { return };
+    for e in std::fs::read_dir(&h.logs_dir).into_iter().flatten().flatten() {
+        if is_log_of(&e.file_name().to_string_lossy(), name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<Value> {
     let _one = EDIT.lock().await;
     let name = norm_domain(name);
@@ -957,6 +998,7 @@ pub async fn delete_site(state: &State, name: &str, delete_files: bool) -> Res<V
     write_meta(state, &sites)?;
     if crate::model::access::owner(state, "site", &name).is_some() {
         state.db.set_owner("site", &name, None)?;
+        drop_logs(state, &name);
         if let Err(e) = crate::model::isolate::sync_php(state).await {
             eprintln!("php pools: {e}");
         }
@@ -1204,6 +1246,19 @@ pub fn root_exists(site: &Site) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_reach_into_another_website() {
+        assert!(covers("*.a.com", "pay.a.com") && covers("*.a.com", "x.y.a.com"));
+        assert!(!covers("*.a.com", "a.com") && !covers("*.a.com", "xa.com") && !covers("a.com", "pay.a.com") && !covers("*.a.com", ".a.com"));
+        assert!(check_name("a.com.error").is_err() && check_name("error.com").is_ok());
+        for f in ["a.com.log", "a.com.error.log", "a.com.log.1", "a.com.error.log.2.gz", "a.com.log-20270101.gz"] {
+            assert!(is_log_of(f, "a.com"), "{f}");
+        }
+        for f in ["a.com.log.log", "a.com.au.log", "xa.com.log", "a.com.logs", "a.com.conf", "a.com.error", "a.com"] {
+            assert!(!is_log_of(f, "a.com"), "{f}");
+        }
+    }
 
     #[test]
     fn vhost_scan_reads_domains_and_ssl() {
