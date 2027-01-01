@@ -471,6 +471,8 @@ mod tests {
         set(&other.join("secret"), 0o600);
         std::os::unix::fs::symlink(&other, site.join("dir-link")).unwrap();
         std::os::unix::fs::symlink(other.join("secret"), site.join("d/file-link")).unwrap();
+        let pipe = std::ffi::CString::new(site.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let me = std::fs::metadata(&site).unwrap();
         give(&site, (me.uid(), me.gid()), true).unwrap();
         assert_eq!((mode(&site), mode(&site.join("d/e"))), (0o2750, 0o2750));
@@ -656,8 +658,16 @@ pub struct Held(std::fs::File);
 
 impl Held {
     fn open(path: &Path, flags: i32) -> std::io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | flags).open(path).map(Self)
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        // Not with OpenOptions: with musl it drops O_PATH without a word, and
+        // then a link is an error and a pipe waits for a writer.
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(unsafe { std::fs::File::from_raw_fd(fd) }))
     }
     /// Open a resolved path and make sure that no link led somewhere else.
     pub fn real(path: &Path) -> std::io::Result<Self> {

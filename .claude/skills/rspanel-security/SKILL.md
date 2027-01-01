@@ -50,6 +50,8 @@ moment are a real attack.
 - Root does not run `chown -R`, `chmod -R`, `find -exec`, `tar`, `cp` or `rm -r` by path in a folder that
   an account can write to. Use `files::Held` and `files::give`, or drop to the account
   (`isolate`, `setpriv`).
+- Releases are built with musl, where `OpenOptions` drops `O_PATH`. Open such handles with `Held`, and test
+  file code with `cargo test --target "$(uname -m)-unknown-linux-musl"`.
 - Reading there: `files::read_text` or `files::open_read`. A pipe waits forever, a link leads elsewhere.
 
 **Code of accounts**
