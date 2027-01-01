@@ -33,6 +33,13 @@ pub fn panel_domain(state: &State) -> String {
     state.db.get_setting(PANEL_DOMAIN).ok().flatten().unwrap_or_default()
 }
 
+/// The names under which administrators open the panel itself, on any port. A
+/// website there would share the browser's cookies with it.
+pub fn panel_name(state: &State, domain: &str) -> bool {
+    let from = |url: &Option<String>| url.as_deref().and_then(|u| reqwest::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_lowercase));
+    [from(&state.cfg.panel_url), from(&state.cfg.allowed_origin), sysinfo::System::host_name().map(|h| h.to_lowercase())].iter().flatten().any(|h| h == domain)
+}
+
 pub fn uses_domain(state: &State, domain: &str) -> Res<bool> {
     Ok(panel_domain(state) == domain || state.db.accounts()?.iter().any(|a| a.profile.domain == domain))
 }
@@ -80,6 +87,16 @@ fn listener(port: u16) -> std::io::Result<std::net::TcpListener> {
     Ok(l)
 }
 
+/// The files behind the panel's own port, as its configuration names them.
+pub fn port_certificate(state: &State) -> Option<(PathBuf, PathBuf)> {
+    if let Some(t) = &state.cfg.tls {
+        return Some((t.cert.clone().into(), t.key.clone().into()));
+    }
+    let text = state.cfg.panel_vhost.as_ref().and_then(|p| std::fs::read_to_string(p).ok())?;
+    let find = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key).map(|r| PathBuf::from(r.trim().trim_end_matches(';').trim_matches('"'))));
+    Some((find("ssl_certificate ")?, find("ssl_certificate_key ")?))
+}
+
 /// The certificate visitors already accept for this server, else a new
 /// self-signed one.
 async fn certificate(state: &State, domain: &str) -> Res<(PathBuf, PathBuf)> {
@@ -89,16 +106,8 @@ async fn certificate(state: &State, domain: &str) -> Res<(PathBuf, PathBuf)> {
             return Ok((d.join("fullchain.pem"), d.join("privkey.pem")));
         }
     }
-    if let Some(t) = &state.cfg.tls {
-        return Ok((t.cert.clone().into(), t.key.clone().into()));
-    }
-    if let Some(text) = state.cfg.panel_vhost.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-        let find = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key).map(|r| PathBuf::from(r.trim().trim_end_matches(';').trim_matches('"'))));
-        if let (Some(c), Some(k)) = (find("ssl_certificate "), find("ssl_certificate_key ")) {
-            if c.exists() && k.exists() {
-                return Ok((c, k));
-            }
-        }
+    if let Some(found) = port_certificate(state).filter(|(c, k)| c.exists() && k.exists()) {
+        return Ok(found);
     }
     let d = state.cfg.data_path("portal-cert");
     if hosting::cert_details(&d.join("fullchain.pem")).0.is_some_and(|c| c["days_left"].as_i64().unwrap_or(0) < 3) {
@@ -226,6 +235,9 @@ pub async fn set_domain(state: &State, id: Option<i64>, domain: &str) -> Res<Val
         let _ = tokio::fs::remove_file(&file).await;
         save("")?;
         hosting::nginx_reload(state).await?;
+        if id.is_none() {
+            crate::model::certs::domain_removed(state).await;
+        }
         return Ok(json!({ "domain": "" }));
     }
     if !hosting::valid_domain(&domain) || domain.parse::<std::net::IpAddr>().is_ok() || domain.contains('*') || !domain.contains('.') {
@@ -247,12 +259,22 @@ pub async fn set_domain(state: &State, id: Option<i64>, domain: &str) -> Res<Val
     };
     let cert = Path::new(&h.cert_dir).join(&domain);
     ssl::ensure_self_signed(&cert, &domain).await?;
+    if id.is_none() && domain != current {
+        crate::model::certs::forget_choice(state);
+    }
     hosting::write_content_checked(state, &file, &vhost(&domain, &cert, &pages::acme_root(state), &target)).await?;
     hosting::nginx_reload(state).await?;
     save(&domain)?;
+    // Somebody who brought a certificate keeps it when the form is saved again.
+    if id.is_none() && !crate::model::certs::domain_uses_acme(state) {
+        return Ok(json!({ "domain": domain, "certificate": true, "error": null }));
+    }
     let issued = ssl::obtain(state, &domain, &[]).await;
+    ssl::tried(state, &domain, issued.as_ref().err().map(|e| e.msg.as_str()));
     if id.is_some() {
         let _ = sync(state).await;
+    } else {
+        let _ = crate::model::certs::follow_domain(state).await;
     }
     Ok(json!({ "domain": domain, "certificate": issued.is_ok(), "error": issued.err().map(|e| e.msg) }))
 }

@@ -1,6 +1,8 @@
 /** Settings that concern the server: panel domain, visitor pages, root access. */
 import { GET, PUT, useApi } from '../api';
 import { Banner, Button, confirm, CopyButton, Dialog, FormDialog, Load, openDialog, Panel, SettingRow, Status, Switch, Tag, TextField, toast, useForm } from '../ui';
+import { fmtTime } from '../format';
+import { CERT_KIND, CertDialog, CertWaiting, type CertHow, type CertInfo } from '../ui/certs';
 import { openEditor } from '../ui/shared';
 
 /** Set, change or remove a domain for the panel or an account's own port. */
@@ -10,7 +12,7 @@ export function DomainDialog({ title, path, current, note, close, done }: { titl
   return (
     <FormDialog size="small" title={title} submit={domain || !current ? 'Save domain' : 'Remove domain'} close={close} disabled={domain === current && !domain} onSubmit={async () => {
       const r = await PUT(path, { domain });
-      if (r.error) openDialog((c) => <Dialog size="small" title="No certificate yet" close={c}><p>{domain} is set up, but a trusted certificate could not be issued, so browsers show a warning.</p><Banner tone="warn"><span style={{ whiteSpace: 'pre-wrap' }}>{r.error}</span></Banner><p className="muted">Check that the domain points at this server and port 80 is reachable, then save it again.</p></Dialog>);
+      if (r.error) openDialog((c) => <Dialog size="small" title="No certificate yet" close={c}><p>{domain} is set up, but a trusted certificate could not be issued, so browsers show a warning.</p><Banner tone="warn"><span style={{ whiteSpace: 'pre-wrap' }}>{r.error}</span></Banner><p className="muted">The panel keeps trying by itself. Check that the domain points at this server and port 80 is reachable, or choose another certificate.</p></Dialog>);
       else toast(domain ? 'Domain saved' : 'Domain removed');
       await done();
     }}>
@@ -20,14 +22,34 @@ export function DomainDialog({ title, path, current, note, close, done }: { titl
   );
 }
 
+interface PanelCertInfo { cert: CertInfo | null; kind: string; failed?: { error: string; failed: number } | null; fixed?: string | null }
+interface PanelAddress { domain: string; hosting: boolean; url: string | null; cert: { of_domain: PanelCertInfo | null; port: PanelCertInfo | null } }
+function PanelCert({ d, target, done }: { d: PanelAddress; target: 'domain' | 'port'; done: () => Promise<void> }) {
+  const c = target === 'domain' ? d.cert.of_domain : d.cert.port;
+  if (!c) return null;
+  const trusted = !!d.cert.of_domain?.cert && !d.cert.of_domain.cert.self_signed;
+  const options: CertHow[] = target === 'domain' ? ['acme', 'self', 'custom'] : [...(trusted ? ['domain' as const] : []), 'self', 'custom'];
+  const names = c.cert?.sans?.join(', ') || c.cert?.issuer;
+  return <>
+    <SettingRow title={<span className="row">{target === 'domain' ? 'Certificate of the domain' : 'Certificate of the port'}<Tag tone={c.kind === 'waiting' ? 'warn' : c.kind === 'self' ? 'info' : undefined}>{CERT_KIND[c.kind] ?? c.kind}</Tag></span>}
+      hint={<>{c.cert ? `${names}, until ${fmtTime(c.cert.expires)}.` : 'None.'}{c.fixed && ` ${c.fixed[0]!.toUpperCase()}${c.fixed.slice(1)}.`}</>}>
+      <Button disabled={!!c.fixed} onClick={() => { openDialog((close) => <CertDialog title={target === 'domain' ? `Certificate for ${d.domain}` : 'Certificate of the panel’s port'} options={options} value={c.kind} close={close}
+        note="Browsers show a warning before the panel opens. If you opened the panel at a domain with a trusted certificate before, some browsers refuse it completely, and passkeys may stop working." submit={async (how, pem) => {
+          try { await PUT('panel-cert', { target, how, ...(how === 'custom' ? pem : {}) }); toast('Certificate installed'); } finally { void done(); }
+        }} />); }}>Change</Button>
+    </SettingRow>
+    {c.kind === 'waiting' && <CertWaiting failed={c.failed} />}
+  </>;
+}
 export function PanelDomain() {
-  const q = useApi<{ domain: string; hosting: boolean; url: string | null }>('panel-domain');
+  const q = useApi<PanelAddress>('panel-domain');
   return (
-    <Panel title="Panel domain"><Load q={q} rows={1}>{(d) => (
+    <Panel title="Panel domain and certificate"><Load q={q} rows={2}>{(d) => <>
       <SettingRow title={d.url ? <span className="row"><a className="mono break" href={d.url}>{d.url}</a><CopyButton text={d.url} label="Copy address" /></span> : 'No domain'} hint={d.hosting ? 'Adds a domain with a certificate on port 443. The current address keeps working.' : 'Needs Nginx managed by the panel.'}>
         <Button disabled={!d.hosting} onClick={() => { openDialog((close) => <DomainDialog title="Panel domain" path="panel-domain" current={d.domain} note="The secret path stays part of the address: the domain alone only shows an error page." close={close} done={q.reload} />); }}>{d.domain ? 'Change' : 'Set up'}</Button>
       </SettingRow>
-    )}</Load></Panel>
+      <PanelCert d={d} target="domain" done={q.reload} /><PanelCert d={d} target="port" done={q.reload} />
+    </>}</Load></Panel>
   );
 }
 

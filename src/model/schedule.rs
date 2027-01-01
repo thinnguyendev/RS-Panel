@@ -343,11 +343,13 @@ async fn execute(state: &State, p: &Plan) -> Res<String> {
         "panel" => ("panel-".to_string(), ".tar.gz"),
         _ => (format!("{}-", crate::model::databases::dump_stem(&p.target)), ".sql"),
     };
+    let mine = crate::model::access::owner(state, "backup", &file).map(|o| o.0);
     let mut copies: Vec<String> = crate::model::backup::list(state)
         .await?
         .into_iter()
         .map(|b| b.name)
-        .filter(|n| is_copy_of(n, &prefix, suffix))
+        // Another account may have something with the same name.
+        .filter(|n| is_copy_of(n, &prefix, suffix) && crate::model::access::owner(state, "backup", n).map(|o| o.0) == mine)
         .collect();
     copies.sort_by(|a, b| b.cmp(a));
     for old in copies.into_iter().skip(p.keep) {

@@ -98,7 +98,7 @@ function DeleteSub({ u, close, done }: { u: User; close: () => void; done: () =>
   return (
     <FormDialog size="small" title={`Delete ${u.username}?`} submit={f.v.purge ? 'Delete account and data' : 'Delete account'} danger close={close} disabled={f.v.typed.trim() !== u.username} onSubmit={async () => { await DEL(`users/${enc(u.username)}?purge=${f.v.purge}`); toast('Account deleted'); void done(); }}>
       {u.private ? <p>Its data is private, so it cannot be handed to you.</p> : <Switch label="Also delete its data" {...f.check('purge')} />}
-      <Banner tone={f.v.purge ? 'bad' : 'info'}>{f.v.purge ? 'Its websites, files, databases, apps, containers, FTP accounts and backups are deleted permanently.' : 'Its websites, databases, apps, FTP accounts and backups go to the administrators and stay online.'}</Banner>
+      <Banner tone={f.v.purge ? 'bad' : 'info'}>{f.v.purge ? 'Its websites, files, databases, apps, containers, FTP accounts and backups are deleted permanently.' : 'Its websites, databases, apps, FTP accounts and backups go to the administrators. PHP websites are paused until you start them, because their code would no longer run separately from your other websites. FTP accounts need a new password.'}</Banner>
       <TextField label={`Type ${u.username} to confirm`} mono {...f.bind('typed')} />
     </FormDialog>
   );
@@ -180,7 +180,7 @@ function Transfer({ items, users, close, done }: { items: Res[]; users: User[]; 
     }}>
       <Select label="New owner" {...f.bind('to')} options={[...subs.map((u): [string, string] => [u.username, `${u.username}${u.private ? ' (private)' : ''}`]), ['', 'Administrators']]} />
       {to?.private && <Banner tone="bad">{to.username} is private. You lose access at once, and only {to.username} can hand it back.</Banner>}
-      {sites && <p className="muted">Website files change to {to ? 'the account’s own Linux user, and PHP runs separately from other sites' : 'the web server’s user'}. FTP accounts inside the folder go along. Databases are separate: move them too if the site uses one.</p>}
+      {sites && <p className="muted">Website files change to {to ? 'the account’s own Linux user, and PHP runs separately from other sites' : 'the web server’s user'}. {!to && 'PHP then runs together with your other websites and can read their files, so only do this if you trust the code. '}FTP accounts inside the folder go along. Databases are separate: move them too if the site uses one.</p>}
       {items.some((i) => i.kind === 'app' || i.kind === 'container') && <p className="muted">A sub account can start, stop and read logs. It cannot edit Compose files or open a shell, because that would give it root on the server.</p>}
     </FormDialog>
   );

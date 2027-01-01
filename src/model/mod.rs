@@ -51,6 +51,8 @@ pub mod software;
 pub mod sshkeys;
 pub mod sysmon;
 pub mod terminal;
+pub mod update;
+pub mod certs;
 pub mod tools;
 pub mod traffic;
 pub mod upkeep;

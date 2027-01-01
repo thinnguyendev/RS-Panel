@@ -132,6 +132,29 @@ async fn run_full(
     })
 }
 
+/// Run a program that reads from and writes to files that are already open.
+pub async fn run_files<A: AsRef<std::ffi::OsStr>>(dir: &std::path::Path, program: &str, args: &[A], input: Option<std::fs::File>, output: Option<std::fs::File>, timeout: Duration) -> Res<CmdOut> {
+    let child = Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+        .stdout(output.map_or_else(Stdio::piped, Stdio::from))
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| AppError::bad(format!("cannot run {program}: {e}")))?;
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| AppError::new(StatusCode::GATEWAY_TIMEOUT, format!("{program} timed out after {}s", timeout.as_secs())))?
+        .map_err(|e| AppError::bad(format!("{program} failed: {e}")))?;
+    Ok(CmdOut {
+        success: out.status.success(),
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    })
+}
+
 /// Ensure a command succeeded, otherwise return its output as a 502 error.
 pub async fn run_ok(
     program: &str,

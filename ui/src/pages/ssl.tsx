@@ -4,7 +4,8 @@ import { go } from '../router';
 import { Banner, Button, Dialog, Empty, Load, LogView, openDialog, Panel, Table, Tag, Two } from '../ui';
 import { InstallButton } from '../ui/apps';
 import { CertTag, type Site } from './sites';
-import { issueCert, uploadCert } from './site';
+import { chooseCert, issueCert } from './site';
+import { CERT_KIND } from '../ui/certs';
 
 export default function Ssl() {
   const q = useApi<{ sites: Site[]; acme: any[]; acme_installed: boolean }>('ssl');
@@ -20,12 +21,13 @@ export default function Ssl() {
             columns={[
               { head: 'Domain', sort: (s) => s.name, cell: (s) => <Two a={s.name} b={(s as any).failed ? <span title={(s as any).failed.error}>Last try failed: {(s as any).failed.error}</span> : s.status?.cert_error} /> },
               { head: 'Valid for', sort: (s) => (s.ssl ? s.status?.cert?.days_left ?? -1 : 1e6), cell: (s) => <CertTag site={s} /> },
-              { head: 'Issuer', grow: true, cell: (s) => s.status?.cert?.issuer },
+              { head: 'Source', cell: (s) => (s.ssl ? CERT_KIND[s.status?.cert_kind ?? 'none'] : '') },
+              { head: 'Issuer', grow: true, cell: (s) => (s.status?.cert?.self_signed ? '' : s.status?.cert?.issuer) },
               { head: 'Expires', cell: (s) => s.status?.cert && fmtTime(s.status.cert.expires) },
             ]}
             actions={(s) => [
-              { label: s.status?.cert ? 'Reissue' : 'Issue', icon: 'verified_user', onClick: () => issueCert(s.name, q.reload) },
-              { label: 'Upload certificate', icon: 'upload', onClick: () => uploadCert(s.name, q.reload) },
+              ['acme', 'waiting'].includes(s.status?.cert_kind ?? '') && { label: s.status?.cert_kind === 'acme' ? 'Reissue' : 'Try now', icon: 'refresh', onClick: () => issueCert(s.name, q.reload).finally(() => void q.reload()) },
+              { label: 'Change certificate', icon: 'verified_user', onClick: () => chooseCert(s, q.reload) },
             ]} />
         )}</Load>
       </Panel>

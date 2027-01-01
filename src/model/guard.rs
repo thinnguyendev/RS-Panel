@@ -122,6 +122,12 @@ struct Failures {
     count: u32,
     first: Instant,
     blocked_until: Option<Instant>,
+    /// The only name that was tried, or None after different ones.
+    name: Option<String>,
+}
+
+fn fresh(now: Instant) -> Failures {
+    Failures { count: 0, first: now, blocked_until: None, name: Some(String::new()) }
 }
 
 struct Picture {
@@ -218,12 +224,18 @@ impl Guard {
         let mut map = self.failures.lock().unwrap();
         if map.len() >= MAX_ENTRIES {
             map.retain(|_, f| f.blocked_until.is_some_and(|t| t > now) || now - f.first < p.window());
+            if map.len() >= MAX_ENTRIES {
+                map.retain(|_, f| f.blocked_until.is_some_and(|t| t > now));
+            }
+            if map.len() >= MAX_ENTRIES {
+                map.clear();
+            }
         }
-        let f = map.entry(bucket(ip)).or_insert(Failures { count: 0, first: now, blocked_until: None });
+        let f = map.entry(bucket(ip)).or_insert_with(|| fresh(now));
         match f.blocked_until {
             Some(t) if t > now => return Err(minutes_left(t, now)),
-            Some(_) => *f = Failures { count: 0, first: now, blocked_until: None },
-            None if now - f.first >= p.window() => *f = Failures { count: 0, first: now, blocked_until: None },
+            Some(_) => *f = fresh(now),
+            None if now - f.first >= p.window() => *f = fresh(now),
             None => {}
         }
         if f.count >= p.max_failures {
@@ -235,7 +247,7 @@ impl Guard {
     }
 
     /// The attempt counted by `begin` failed. True when this blocks the address.
-    pub fn fail(&self, p: &Policy, ip: &str) -> bool {
+    pub fn fail(&self, p: &Policy, ip: &str, name: &str) -> bool {
         {
             let mut r = self.recent.lock().unwrap();
             r.push_back(Instant::now());
@@ -244,6 +256,13 @@ impl Guard {
             }
         }
         let mut map = self.failures.lock().unwrap();
+        if let Some(f) = map.get_mut(&bucket(ip)) {
+            match &f.name {
+                Some(n) if n.is_empty() => f.name = Some(name.into()),
+                Some(n) if n != name => f.name = None,
+                _ => {}
+            }
+        }
         match map.get_mut(&bucket(ip)) {
             Some(f) if f.count >= p.max_failures && f.blocked_until.is_none() => {
                 f.blocked_until = Some(Instant::now() + MINUTE * p.block_minutes);
@@ -257,6 +276,18 @@ impl Guard {
     pub fn refund(&self, ip: &str) {
         if let Some(f) = self.failures.lock().unwrap().get_mut(&bucket(ip)) {
             f.count = f.count.saturating_sub(1);
+        }
+    }
+
+    /// `name` signed in. This forgives its own typing errors only: somebody
+    /// with an account could otherwise guess the passwords of others and reset
+    /// the count again and again.
+    pub fn signed_in(&self, ip: &str, name: &str) {
+        let own = self.failures.lock().unwrap().get(&bucket(ip)).is_some_and(|f| f.name.as_deref().is_some_and(|n| n.is_empty() || n == name));
+        if own {
+            self.clear(ip);
+        } else {
+            self.refund(ip);
         }
     }
 
@@ -457,7 +488,7 @@ mod tests {
         let (g, p) = (Guard::default(), policy());
         for i in 0..3 {
             assert!(g.begin(&p, "203.0.113.9").is_ok());
-            assert_eq!(g.fail(&p, "203.0.113.9"), i == 2);
+            assert_eq!(g.fail(&p, "203.0.113.9", "a"), i == 2);
         }
         assert_eq!(g.begin(&p, "203.0.113.9"), Err(15));
         assert!(g.begin(&p, "203.0.113.10").is_ok(), "other addresses are unaffected");
@@ -470,10 +501,10 @@ mod tests {
     fn spread_attacks_and_replayed_codes() {
         let (g, p) = (Guard::default(), policy());
         for i in 0..39 {
-            g.fail(&p, &format!("203.0.113.{i}"));
+            g.fail(&p, &format!("203.0.113.{i}"), "a");
         }
         assert!(!g.under_attack());
-        g.fail(&p, "203.0.113.200");
+        g.fail(&p, "203.0.113.200", "a");
         assert!(g.under_attack());
         assert!(g.first_use(1, "123456") && !g.first_use(1, " 123456") && g.first_use(2, "123456"));
     }
@@ -502,7 +533,7 @@ mod tests {
         let (g, p) = (Guard::default(), policy());
         for _ in 0..3 {
             let _ = g.begin(&p, "2001:db8::1");
-            g.fail(&p, "2001:db8::1");
+            g.fail(&p, "2001:db8::1", "a");
         }
         let shown = g.blocked()[0]["address"].as_str().unwrap().to_string();
         assert!(g.clear(&shown), "the listed form can be unblocked");
@@ -553,5 +584,20 @@ mod tests {
         // Settings written by a later or earlier version still load.
         let p: Policy = serde_json::from_str("{\"max_failures\":5,\"extra\":1}").unwrap();
         assert_eq!((p.max_failures, p.block_minutes), (5, 15));
+    }
+
+    #[test]
+    fn one_account_cannot_reset_the_count_for_another() {
+        let (g, p) = (Guard::default(), Policy::default());
+        for _ in 0..3 {
+            g.begin(&p, "9.9.9.9").unwrap();
+            g.fail(&p, "9.9.9.9", "admin");
+        }
+        g.begin(&p, "9.9.9.9").unwrap();
+        g.signed_in("9.9.9.9", "mallory");
+        assert_eq!(g.failed(&p, "9.9.9.9"), 3);
+        g.begin(&p, "9.9.9.9").unwrap();
+        g.signed_in("9.9.9.9", "admin");
+        assert_eq!(g.failed(&p, "9.9.9.9"), 0);
     }
 }

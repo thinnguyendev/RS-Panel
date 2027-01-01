@@ -8,6 +8,7 @@ import { go, href, onPrepare, useRoute, type Route } from './router';
 import { closeAllDialogs, Dialog, DialogHost, Empty, Icon, IconButton, MenuButton, openDialog, Skeleton, SnackHost, type IconName } from './ui';
 import type { CaptchaInfo } from './ui/captcha';
 import { Notifications } from './ui/notifications';
+import { UpdateButton } from './ui/updates';
 import { jobEvents, openJob, type Job } from './ui/shared';
 
 type Loader = () => Promise<{ default: ComponentType }>;
@@ -48,7 +49,7 @@ const FILL = new Set(['terminal', 'logs']);
 const pageKey = (key: string) => (key === '' && isMember() ? 'home' : key);
 onPrepare((r: Route) => PAGES[pageKey(r.parts[0] ?? '')]?.() ?? Promise.resolve());
 
-export interface Health { version: string; hostname: string; docker: boolean; hosting: boolean; nginx: { running: boolean }; caddy: { running: boolean; installed: boolean; version?: string }; timezone: string; server_timezone: string; account?: Member; public_ip?: string | null }
+export interface Health { version: string; update?: string | null; hostname: string; docker: boolean; hosting: boolean; nginx: { running: boolean }; caddy: { running: boolean; installed: boolean; version?: string }; timezone: string; server_timezone: string; account?: Member; public_ip?: string | null }
 const Session = createContext<{ health: Health; username: string; refresh: () => void }>(null!);
 export const useSession = () => useContext(Session);
 
@@ -167,6 +168,7 @@ function Frame({ onLogout }: { onLogout: () => void }) {
         <span className="grow" />
         <RunningJobs />
         {phone ? <IconButton icon="search" label="Search" onClick={search} /> : <button type="button" className="find" onClick={search}><Icon name="search" /><span className="grow">Search</span><kbd>Ctrl K</kbd></button>}
+        {!isMember() && <UpdateButton />}
         {!isMember() && <Notifications />}
         {!phone && <IconButton icon={themeItem.icon} label={themeItem.label} onClick={themeItem.onClick} />}
         {!phone && <MenuButton label={`Account: ${username}`} icon="person" items={[{ label: `${username} · settings`, icon: 'settings', href: '#/settings' }, { label: 'Activity', icon: 'history', href: '#/audit' }, { label: 'Sign out', icon: 'logout', onClick: logout }]} />}

@@ -270,7 +270,7 @@ pub async fn test(state: &State, site: &Site) -> Res<Value> {
         "names": seen.iter().map(|(n, _, o)| json!({ "name": n, "ok": *o == Seen::Right, "detail": match o { Seen::Right => "", Seen::Wrong(w) | Seen::Nothing(w) => w } })).collect::<Vec<_>>() }))
 }
 
-fn names(domain: &str, aliases: &[String]) -> Vec<String> {
+pub fn names(domain: &str, aliases: &[String]) -> Vec<String> {
     let mut v = vec![domain.to_string()];
     aliases.iter().for_each(|a| if !v.contains(a) { v.push(a.clone()) });
     v
@@ -291,9 +291,13 @@ pub async fn issue(state: &State, site: &Site) -> Res<Value> {
     r
 }
 
+/// One at a time: acme.sh keeps its files without a lock.
+pub static ISSUING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Get a certificate. The check is answered from the panel's own folder; when
 /// something in front of the server is in the way, by a DNS record instead.
 pub async fn obtain(state: &State, domain: &str, aliases: &[String]) -> Res<Value> {
+    let _one = ISSUING.lock().await;
     let h = hosting(state)?;
     if !std::path::Path::new(&h.acme_bin).exists() {
         return Err(AppError::bad("acme.sh is not installed; install it under Software"));
@@ -356,7 +360,7 @@ pub struct Try {
 pub fn tries(state: &State) -> std::collections::BTreeMap<String, Try> {
     state.db.get_setting(TRIES).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
-fn tried(state: &State, domain: &str, error: Option<&str>) {
+pub fn tried(state: &State, domain: &str, error: Option<&str>) {
     let mut all = tries(state);
     match error {
         Some(e) => {
@@ -370,7 +374,7 @@ fn tried(state: &State, domain: &str, error: Option<&str>) {
     }
 }
 
-fn conf_value<'a>(text: &'a str, key: &str) -> &'a str {
+pub fn conf_value<'a>(text: &'a str, key: &str) -> &'a str {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map_or("", |v| v.trim_matches('\''))
 }
 /// Whether to help now: the renewal is overdue by a day, and the last failure

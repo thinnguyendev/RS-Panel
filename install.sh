@@ -25,13 +25,13 @@ LOG=/var/log/rspanel-install.log
 ACTION=install VERSION="" ARCHIVE="" YES=0 PURGE=0
 DOMAIN="" EMAIL="" PORT="" ENTRANCE="" ADMIN="" PASSWORD="${RSPANEL_PASSWORD:-}" TIMEZONE=""
 APPS="" WITH_NGINX="" WITH_APACHE="" WITH_PHP="" WITH_DB="" WITH_MYSQL="" WITH_POSTGRESQL="" WITH_REDIS="" WITH_DOCKER="" WITH_FIREWALL="" WITH_FAIL2BAN="" WITH_SWAP=""
-AAPANEL=0 TMP="" WARNINGS=()
+AAPANEL=0 TMP="" WARNINGS=() HALFWAY=""
 
 if [ -t 1 ]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B="" G="" Y="" R="" N=""; fi
 step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '%s    ! %s%s\n' "$Y" "$*" "$N"; WARNINGS+=("$*"); }
-die()  { printf '\n%sError: %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+die()  { printf '\n%sError: %s%s\n' "$R" "$*" "$N" >&2; if [ -n "$HALFWAY" ]; then back; fi; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 random() { od -An -N64 -tx1 /dev/urandom | tr -d ' \n' | cut -c1-"$1"; }
 
@@ -635,26 +635,41 @@ do_update() {
   save="/var/backups/rspanel-$(echo "$old" | awk '{print $2}')-$(date +%Y%m%d-%H%M%S)"
   step "Updating from $old"
   db=$(setting data_dir); db=${db:-$DATA}
+  SAVE=$save DBDIR=$db OLD=$old
+  # From here on, whatever goes wrong must not leave the server without a panel.
+  trap 'die "interrupted"' INT TERM HUP
+  HALFWAY=stopped
   systemctl stop rspanel
   install -d -m 700 "$save"
   cp -a "$BIN" "$save/rspanel"; cp -a "$WEB" "$save/web"; cp -a "$CONF" "$save/"; cp -a "$UNIT" "$save/"
   local f; for f in "$db"/rspanel.sqlite*; do [ ! -e "$f" ] || cp -a "$f" "$save/"; done
   info "The previous version is kept in $save"
+  HALFWAY=replaced
   put_release
   systemctl start rspanel || true
   if answers; then
+    HALFWAY=""
     printf '\n%s%s is running.%s\n' "$G$B" "$NEW" "$N"
     return 0
   fi
   journalctl -u rspanel -n 15 --no-pager >&2 || true
-  warn "The new version does not start; going back to $old"
-  systemctl stop rspanel || true
-  install -m755 "$save/rspanel" "$BIN"; rm -rf "$WEB"; cp -a "$save/web" "$WEB"; cp -a "$save/rspanel.service" "$UNIT"
-  rm -f "$db"/rspanel.sqlite-wal "$db"/rspanel.sqlite-shm
-  for f in "$save"/rspanel.sqlite*; do [ ! -e "$f" ] || cp -a "$f" "$db/"; done
-  systemctl daemon-reload; systemctl start rspanel
-  answers || die "$old does not start either; look at journalctl -u rspanel"
-  die "the update failed; $old is running again"
+  die "the new version does not start"
+}
+# Called by die: bring back what ran before the update.
+back() {
+  local how=$HALFWAY f; HALFWAY=""
+  trap - ERR; trap '' INT TERM HUP; set +e
+  printf '    Going back to %s\n' "$OLD" >&2
+  systemctl stop rspanel
+  if [ "$how" = replaced ]; then
+    rm -rf "$BIN.new"; install -m755 "$SAVE/rspanel" "$BIN.old" && mv -f "$BIN.old" "$BIN"
+    rm -rf "$WEB"; cp -a "$SAVE/web" "$WEB"; cp -a "$SAVE/rspanel.service" "$UNIT"
+    rm -f "$DBDIR"/rspanel.sqlite-wal "$DBDIR"/rspanel.sqlite-shm
+    for f in "$SAVE"/rspanel.sqlite*; do [ ! -e "$f" ] || cp -a "$f" "$DBDIR/"; done
+    systemctl daemon-reload
+  fi
+  systemctl start rspanel
+  if answers; then printf '    %s is running again\n' "$OLD" >&2; else printf '    %s does not start either; look at journalctl -u rspanel\n' "$OLD" >&2; fi
 }
 
 # ---------------------------------------------------------------- uninstall

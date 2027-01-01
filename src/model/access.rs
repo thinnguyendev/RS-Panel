@@ -223,7 +223,7 @@ pub fn needs(method: &Method, route: &str) -> Option<&'static str> {
         ("POST", "/sites") => "sites.create",
         ("PUT", "/sites/{name}" | "/sites/{name}/state" | "/sites/{name}/aliases") => "sites.edit",
         ("DELETE", "/sites/{name}") => "sites.delete",
-        ("POST", "/sites/{name}/ssl/issue" | "/sites/{name}/ssl/test" | "/sites/{name}/ssl/cert") => "sites.ssl",
+        ("POST", "/sites/{name}/ssl/issue" | "/sites/{name}/ssl/test" | "/sites/{name}/ssl/cert" | "/sites/{name}/ssl/self") => "sites.ssl",
         ("POST", "/sites/{name}/backup") => "backups.create",
         ("POST", "/sites/{name}/restore") => "backups.restore",
         ("GET", "/files/list" | "/files/tree" | "/files/read" | "/files/download") => "files.view",

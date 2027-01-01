@@ -16,7 +16,7 @@ use crate::model::config::State as SharedState;
 use crate::model::db::{Account, Profile};
 use crate::model::err::{AppError, Res};
 use crate::model::hosting::{self, Site};
-use crate::model::{auth, databases, docker, gateway, isolate, pages, passkey, rootmode};
+use crate::model::{auth, certs, databases, docker, gateway, isolate, pages, passkey, rootmode, update};
 use crate::presenter::{accounts, members};
 use crate::view::http::{token_from_headers, unauthorized, AuthUser, Portal};
 
@@ -263,7 +263,50 @@ pub async fn users_domain(State(st): State<SharedState>, u: AuthUser, Path(name)
 pub async fn panel_domain_get(State(st): State<SharedState>, _u: AuthUser) -> J {
     let d = gateway::panel_domain(&st);
     let entrance = st.cfg.entrance_path().unwrap_or_default();
-    Ok(Json(json!({ "domain": d, "hosting": st.cfg.hosting.is_some(), "url": if d.is_empty() { Value::Null } else { json!(format!("https://{d}{entrance}/")) } })))
+    Ok(Json(json!({ "domain": d, "hosting": st.cfg.hosting.is_some(), "url": if d.is_empty() { Value::Null } else { json!(format!("https://{d}{entrance}/")) }, "cert": certs::panel_view(&st) })))
+}
+
+#[derive(Deserialize)]
+pub struct PanelCert {
+    pub target: String,
+    pub how: String,
+    #[serde(default)]
+    pub fullchain: String,
+    #[serde(default)]
+    pub key: String,
+}
+pub async fn panel_cert_set(State(st): State<SharedState>, u: AuthUser, Json(r): Json<PanelCert>) -> J {
+    let v = certs::set_panel(&st, &r.target, &r.how, &r.fullchain, &r.key).await?;
+    st.db.audit(&u.username, "panel_cert", &format!("{}: {}", r.target, r.how))?;
+    Ok(Json(v))
+}
+
+// ---------------- new versions of the panel ----------------
+
+pub async fn update_get(State(st): State<SharedState>, _u: AuthUser) -> J {
+    Ok(Json(update::view(&st).await))
+}
+pub async fn update_check(State(st): State<SharedState>, _u: AuthUser) -> J {
+    update::refresh(&st).await?;
+    Ok(Json(update::view(&st).await))
+}
+#[derive(Deserialize)]
+pub struct UpdateCheck {
+    pub check: bool,
+}
+pub async fn update_set(State(st): State<SharedState>, u: AuthUser, Json(r): Json<UpdateCheck>) -> J {
+    update::set_check(&st, r.check)?;
+    st.db.audit(&u.username, "update_check", if r.check { "on" } else { "off" })?;
+    Ok(Json(json!({ "ok": true })))
+}
+#[derive(Deserialize)]
+pub struct UpdateStart {
+    pub version: String,
+}
+pub async fn update_start(State(st): State<SharedState>, u: AuthUser, Json(r): Json<UpdateStart>) -> J {
+    let job = update::start(&st, &r.version, &u.username).await?;
+    st.db.audit(&u.username, "panel_update", &format!("{} -> {}", update::CURRENT, r.version))?;
+    Ok(Json(json!({ "job": job })))
 }
 
 pub async fn panel_domain_set(State(st): State<SharedState>, u: AuthUser, Json(r): Json<DomainReq>) -> J {
@@ -442,7 +485,7 @@ pub fn confirm(st: &SharedState, u: &AuthUser, password: &str) -> Res<()> {
         return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong passwords. Try again in {m} min.")));
     }
     if !auth::verify_password(password, &hash) {
-        guard.fail(&policy, &key);
+        guard.fail(&policy, &key, "");
         return Err(refuse("the password is incorrect"));
     }
     guard.clear(&key);
@@ -677,9 +720,9 @@ pub async fn my_release(State(st): State<SharedState>, u: AuthUser, Json(i): Jso
     if !access::KINDS.contains(&i.kind.as_str()) {
         return Err(AppError::bad("this cannot be handed over"));
     }
-    members::transfer(&st, &i.kind, &i.name, None).await?;
+    let paused = members::hand_back(&st, &i.kind, &i.name).await?;
     st.db.audit(&u.username, "transfer", &format!("{} {} -> administrators", i.kind, i.name))?;
-    ok()
+    Ok(Json(json!({ "ok": true, "paused": paused })))
 }
 
 pub async fn my_prefs(State(st): State<SharedState>, _u: AuthUser) -> J {

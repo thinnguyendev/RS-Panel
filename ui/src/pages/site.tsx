@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { can, enc, GET, isMember, POST, PUT, qs, useApi } from '../api';
 import { fmtBytes, fmtClock, fmtDate, fmtDay, fmtMonth, fmtNum, fmtShort, fmtTime } from '../format';
 import { go, useQueryState, useRoute } from '../router';
-import { Banner, Button, confirm, Dialog, Empty, Facts, FormDialog, FormGrid, LinkButton, Load, LogView, openDialog, Panel, Segmented, Select, SettingRow, Stats, Status, Switch, Tabs, TextArea, TextField, toast, useForm } from '../ui';
+import { Banner, Button, confirm, Dialog, Empty, Facts, FormGrid, LinkButton, Load, LogView, openDialog, Panel, Segmented, Select, SettingRow, Stats, Status, Switch, Tabs, TextArea, TextField, toast, useForm } from '../ui';
 import { Bars, TimeChart } from '../ui/chart';
 import { CodeEditor, openEditor, startJob } from '../ui/shared';
 import { canBrowse, CertTag, deleteSite, openFolder, KIND, SiteFields, SiteState, siteUrl, splitList, target, type Site } from './sites';
+import { CERT_KIND, CertDialog, CertWaiting, type CertHow } from '../ui/certs';
 
 interface Detail { site: Site; folder?: string | null; status: NonNullable<Site['status']>; root_exists: boolean; vhost: { path: string; exists: boolean }; vhost_backups: string[]; log_path: string; public_ip?: string }
 
@@ -120,7 +121,7 @@ function Settings({ s, reload }: { s: Site; reload: () => Promise<void> }) {
         }}>Apply state</Button></div>
       </Panel>
       <Panel title="Domain aliases" pad>
-        <TextField label="Aliases" mono placeholder="www.example.com" hint="Issue the certificate again after adding a name." {...a.bind('aliases')} />
+        <TextField label="Aliases" mono placeholder="www.example.com" hint="Get the certificate again after adding a name." {...a.bind('aliases')} />
         <div className="row"><Button kind="tonal" disabled={splitList(a.v.aliases).join() === s.aliases.join()} onClick={async () => {
           await PUT(`sites/${enc(s.name)}/aliases`, { aliases: splitList(a.v.aliases) });
           toast('Aliases saved');
@@ -145,17 +146,16 @@ function Settings({ s, reload }: { s: Site; reload: () => Promise<void> }) {
   );
 }
 
-export function uploadCert(name: string, done: () => unknown) {
-  openDialog((close) => <UploadCert name={name} close={close} done={done} />);
-}
-function UploadCert({ name, close, done }: { name: string; close: () => void; done: () => unknown }) {
-  const f = useForm({ fullchain: '', key: '' });
-  return (
-    <FormDialog title={`Certificate for ${name}`} submit="Install certificate" close={close} onSubmit={async () => { await POST(`sites/${enc(name)}/ssl/cert`, f.v); toast('Certificate installed'); void done(); }}>
-      <TextArea label="Certificate chain (PEM)" mono rows={7} placeholder="-----BEGIN CERTIFICATE-----" required {...f.bind('fullchain')} />
-      <TextArea label="Private key (PEM)" mono rows={6} placeholder="-----BEGIN PRIVATE KEY-----" required {...f.bind('key')} />
-    </FormDialog>
-  );
+/** Choose where the certificate of a website comes from. */
+export function chooseCert(s: Site, done: () => Promise<void>, how?: CertHow) {
+  openDialog((close) => <CertDialog title={`Certificate for ${s.name}`} options={['acme', 'self', 'custom']} value={how ?? s.status?.cert_kind} close={close} submit={async (h, pem) => {
+    if (h === 'acme') try { await issueCert(s.name, done); } finally { void done(); }
+    else {
+      await POST(`sites/${enc(s.name)}/ssl/${h === 'self' ? 'self' : 'cert'}`, h === 'self' ? {} : pem);
+      toast('Certificate installed');
+      void done();
+    }
+  }} />);
 }
 export async function issueCert(name: string, reload: () => Promise<void>) {
   const r = await POST(`sites/${enc(name)}/ssl/issue`);
@@ -174,10 +174,12 @@ function CertCheck({ r, close }: { r: { ok: boolean; problem: string | null; hin
 }
 function Ssl({ s, reload }: { s: Site; reload: () => Promise<void> }) {
   const c = s.status?.cert;
+  const kind = s.status?.cert_kind ?? 'none';
   return (
-    <Panel title="Certificate" actions={can('sites.ssl') && <><Button icon="network_check" onClick={async () => { const r = await POST(`sites/${enc(s.name)}/ssl/test`); openDialog((close) => <CertCheck r={r} close={close} />); }}>Check</Button><Button icon="upload" onClick={() => uploadCert(s.name, reload)}>Upload</Button><Button kind="filled" icon="verified_user" onClick={() => issueCert(s.name, reload)}>{c ? 'Reissue' : 'Issue certificate'}</Button></>}>
-      {c ? <Facts items={[['Status', <CertTag site={s} />], ['Issuer', c.issuer], ['Expires', fmtTime(c.expires)], ['Covers', (c.sans ?? []).join(', ') || s.name]]} />
-        : <Empty icon="lock_open" title="No certificate">Issue a free Let's Encrypt certificate. The domain must already point at this server.</Empty>}
+    <Panel title="Certificate" actions={can('sites.ssl') && <><Button icon="network_check" onClick={async () => { const r = await POST(`sites/${enc(s.name)}/ssl/test`); openDialog((close) => <CertCheck r={r} close={close} />); }}>Check</Button>{(kind === 'acme' || kind === 'waiting') && <Button icon="refresh" onClick={() => issueCert(s.name, reload).finally(() => void reload())}>{kind === 'acme' ? 'Reissue' : 'Try now'}</Button>}<Button kind="filled" icon="verified_user" onClick={() => chooseCert(s, reload)}>{kind === 'none' ? 'Add certificate' : 'Change'}</Button></>}>
+      {kind === 'waiting' && <CertWaiting failed={s.status?.cert_failed} next={s.status?.cert_next} />}
+      {c && kind !== 'none' ? <Facts items={[['Status', <CertTag site={s} />], ['Source', CERT_KIND[kind]], ['Issuer', c.issuer], ['Expires', fmtTime(c.expires)], ['Covers', (c.sans ?? []).join(', ') || s.name]]} />
+        : kind !== 'waiting' && <Empty icon="lock_open" title="No certificate">Add a free one from Let's Encrypt, one made on this server, or your own.</Empty>}
       {s.status?.cert_error && <Banner tone="warn">{s.status.cert_error}</Banner>}
     </Panel>
   );

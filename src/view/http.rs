@@ -92,6 +92,29 @@ pub fn session_cookie(value: &str, max_age: i64, secure: bool, path: &str) -> He
     HeaderValue::from_str(&s).unwrap()
 }
 
+/// Programs of sub accounts reach the panel from this server, where a proxy
+/// would be believed. Their word about somebody else's address is not.
+pub fn from_account(peer: std::net::SocketAddr) -> bool {
+    if !peer.ip().to_canonical().is_loopback() {
+        return false;
+    }
+    let ours: Vec<u32> = std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines().filter_map(account_uid).collect();
+    !ours.is_empty()
+        && ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).filter_map(|l| socket_uid(l, peer.port())).any(|u| ours.contains(&u)))
+}
+/// "rsp12:x:1005:..." are the accounts' Linux users.
+fn account_uid(line: &str) -> Option<u32> {
+    let mut f = line.split(':');
+    let id = f.next()?.strip_prefix("rsp")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| f.nth(1)?.parse().ok()).flatten()
+}
+/// Owner of the connection that uses this port on our side of the line.
+fn socket_uid(line: &str, port: u16) -> Option<u32> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let local = u16::from_str_radix(f.get(1)?.rsplit(':').next()?, 16).ok()?;
+    if local == port { f.get(7)?.parse().ok() } else { None }
+}
+
 /// Compute the effective client IP, honoring X-Forwarded-For only when
 /// `trust_proxy` is enabled and the connection comes from this server or a
 /// private network. A visitor who reaches the port directly could write
@@ -174,6 +197,13 @@ mod tests {
             h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    #[test]
+    fn finds_who_connected() {
+        let l = "   1: 0100007F:C350 0100007F:46A0 01 00000000:00000000 00:00000000 00000000  1005        0 12345 1 0000000000000000 20 4 30 10 -1";
+        assert_eq!((socket_uid(l, 50000), socket_uid(l, 18080)), (Some(1005), None));
+        assert_eq!((account_uid("rsp3:x:1005:1005::/x:/bin/false"), account_uid("rspanel:x:7:7::/:/x"), account_uid("www:x:33:33::/:/x")), (Some(1005), None, None));
     }
 
     #[test]
