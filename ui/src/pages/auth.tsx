@@ -75,6 +75,27 @@ export default function Auth({ setup, hostname, captcha, passkeys, done }: { set
   );
 }
 
+/** Somebody came from a linked panel. The ticket works once, for a minute, so it is used by a click. */
+export function LinkedSignIn({ ticket, hostname, done }: { ticket: string; hostname?: string; done: () => Promise<unknown> }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <main className="auth">
+      <form className="auth-card" onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try { await POST('auth/linked', { ticket }); await done(); } catch (x) { setError((x as Error).message); setBusy(false); }
+      }}>
+        <img src="./icon.svg" alt="" />
+        <div><h1>Open this panel</h1><div className="muted">{hostname ?? 'You come from a linked panel.'}</div></div>
+        {error ? <Banner tone="bad">{error}</Banner> : <p>A linked panel sent you here. You will be signed in as the administrator who allowed the link.</p>}
+        {!error && <Button type="submit" kind="filled" busy={busy}>Continue</Button>}
+        <Button kind="text" onClick={done}>{error ? 'Go to sign-in' : 'Cancel'}</Button>
+      </form>
+    </main>
+  );
+}
+
 /** A sub account starts with a password its administrator knows; replace it before anything else. */
 export function FirstPassword({ username, done }: { username: string; done: () => Promise<unknown> }) {
   const f = useForm({ current: '', next: '', repeat: '' });

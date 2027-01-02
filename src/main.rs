@@ -97,6 +97,10 @@ async fn start(argv: Vec<String>) -> anyhow::Result<()> {
         let s = state.clone();
         tokio::spawn(async move { model::update::run(s).await });
     }
+    {
+        let s = state.clone();
+        tokio::spawn(async move { model::link::run(s).await });
+    }
 
     model::pages::write_all(&state).ok();
     {
@@ -367,6 +371,15 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .route("/users/{username}/access", axum::routing::put(view::accounts_api::users_access))
         .route("/users/{username}/suspend", post(view::accounts_api::users_suspend))
         .route("/users/{username}/domain", axum::routing::put(view::accounts_api::users_domain))
+        // linked panels
+        .route("/panels", get(view::link_api::list).post(view::link_api::add))
+        .route("/panels/refresh", post(view::link_api::refresh))
+        .route("/panels/invite", post(view::link_api::invite).delete(view::link_api::invite_cancel))
+        .route("/panels/managers/{id}", axum::routing::delete(view::link_api::manager_end))
+        .route("/panels/{id}", axum::routing::put(view::link_api::rename).delete(view::link_api::remove))
+        .route("/panels/{id}/open", post(view::link_api::open))
+        .route("/panels/{id}/service", post(view::link_api::service))
+        .route("/panels/{id}/update", post(view::link_api::update))
         .route("/resources", get(view::accounts_api::resources))
         .route("/transfer", post(view::accounts_api::transfer))
         .route("/panel-cert", axum::routing::put(view::accounts_api::panel_cert_set))
@@ -466,6 +479,13 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
         .with_state(state.clone());
 
     let public = public.layer(DefaultBodyLimit::max(1024 * 1024));
+    // For other panels. Not at the ports of sub accounts.
+    let link = Router::new()
+        .route("/link/pair", post(view::link_api::pair))
+        .route("/link/call", post(view::link_api::call))
+        .route("/auth/linked", post(view::link_api::sign_in))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .with_state(state.clone());
 
     let web_dir = state.cfg.web_dir.clone();
     let index = format!("{web_dir}/index.html");
@@ -494,7 +514,7 @@ pub(crate) fn router(state: crate::model::config::State, portal: Option<i64>) ->
                 }
             }),
         )
-        .nest("/api", (if portal.is_some() { public.nest("/my", my) } else { api.merge(public).nest("/my", my) }).fallback(no_route))
+        .nest("/api", (if portal.is_some() { public.nest("/my", my) } else { api.merge(public).merge(link).nest("/my", my) }).fallback(no_route))
         .nest("/ws", if portal.is_some() { Router::new() } else { ws })
         .fallback_service(static_service)
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))

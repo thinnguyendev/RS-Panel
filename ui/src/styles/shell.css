@@ -154,6 +154,8 @@ kbd { font: 500 11px/16px var(--md-ref-typeface-plain); padding: 1px 6px; border
 .perms legend { padding: 0 0 4px; font-weight: 600; }
 .page-preview { inline-size: 100%; block-size: min(60vh, 520px); border: 1px solid var(--md-sys-color-outline-variant); border-radius: 12px; background: #fff; }
 .drive-code { font-size: 28px; letter-spacing: .08em; }
+.link-code { max-block-size: 9em; overflow: auto; padding: 12px; border-radius: 8px; background: var(--md-sys-color-surface-container-highest); user-select: all; }
+.use { display: inline-grid; gap: 3px; inline-size: 64px; }
 .steps { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }
 .log-tools { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: end; }
 @media (max-width: 599px) { .log-tools { grid-template-columns: 1fr 1fr; gap: 8px; } .log-tools > :first-child, .log-tools > :last-child { grid-column: 1 / -1; } }

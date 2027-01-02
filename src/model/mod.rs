@@ -31,6 +31,7 @@ pub mod host;
 pub mod hosting;
 pub mod isolate;
 pub mod jobs;
+pub mod link;
 pub mod logs;
 pub mod mail;
 pub mod monitor;

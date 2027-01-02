@@ -10,6 +10,7 @@ pub mod accounts_api;
 pub mod api;
 pub mod cli;
 pub mod hosting_api;
+pub mod link_api;
 pub mod plugins_api;
 pub mod http;
 pub mod software_api;

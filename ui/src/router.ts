@@ -7,6 +7,9 @@ function parse(): Route {
   const parts = path.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
   return { path: `/${parts.join('/')}`, parts, query: new URLSearchParams(query) };
 }
+/** One-time ticket from a linked panel; out of the address bar and the history at once. */
+export const linkTicket = /^#\/linked\/([0-9a-f]{64})$/.exec(location.hash)?.[1] ?? null;
+if (linkTicket) history.replaceState(null, '', `${location.pathname}${location.search}#/`);
 let route = parse();
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());

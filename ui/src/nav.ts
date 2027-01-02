@@ -34,6 +34,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { path: '/alerts', label: 'Alerts', icon: 'notifications', words: 'thresholds webhook notifications channels telegram discord slack lark teams smtp email' },
   ] },
   { label: 'Panel', items: [
+    { path: '/panels', label: 'Panels', icon: 'lan', words: 'link other servers remote multi fleet manage connect panel link' },
     { path: '/accounts', label: 'Accounts', icon: 'manage_accounts', words: 'users administrators sub account permissions transfer owner' },
     { path: '/audit', perm: '', label: 'Activity', icon: 'history', words: 'audit log' },
     { path: '/settings', perm: '', label: 'Settings', icon: 'settings', words: 'password 2fa passkey theme timezone entrance domain root error pages 404' },

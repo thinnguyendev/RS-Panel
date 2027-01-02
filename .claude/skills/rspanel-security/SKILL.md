@@ -71,7 +71,15 @@ moment are a real attack.
 
 **Sign-in**
 - Every guess (password, code, passkey, confirmation) is counted before it is checked.
+- What outlives a session (an administrator, a password, a passkey, a second step, a link code) asks for the
+  password with `confirm`. A new way to get such a thing must not become a way around the others.
 - A session ends everywhere: sockets and terminals check it again.
+
+**Linked panels** (`model/link.rs`)
+- A linked panel may be hostile, in both directions. What it sends is text with a limit, its address is never
+  taken from an answer, and it reaches only the calls in `link::serve`, each with a level in `link::allows`.
+- Check order: link, signature, time, one-time number, address, administrator, level.
+- Keys and full addresses (secret entrance) do not appear in answers of the API, alerts or the activity log.
 
 **Coming in from outside**
 - Downloads from addresses refuse private addresses, also after a redirect.

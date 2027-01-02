@@ -190,6 +190,9 @@ pub struct CreateReq {
     pub sub: bool,
     #[serde(default)]
     pub private: bool,
+    /// Your own password, for a new administrator.
+    #[serde(default)]
+    pub confirm: String,
     #[serde(flatten)]
     pub access: AccessReq,
 }
@@ -200,6 +203,9 @@ pub async fn users_create(State(st): State<SharedState>, u: AuthUser, h: HeaderM
         if r.private {
             return Err(AppError::bad("only sub accounts can be private"));
         }
+        // A borrowed session, or one from a linked panel, must not turn itself
+        // into an account with a password of its own.
+        confirm(&st, &u, &r.confirm)?;
         let c = accounts::create(&st.db, name, &r.password)?;
         st.db.audit(&u.username, "user_create", &format!("{} (id {})", c.username, c.id))?;
         return Ok(Json(json!({ "ok": true, "user": { "id": c.id, "username": c.username } })));
@@ -333,6 +339,9 @@ pub async fn users_rename(State(st): State<SharedState>, u: AuthUser, Path(name)
 #[derive(Deserialize)]
 pub struct PasswordReq {
     pub password: String,
+    /// Your own password, when it is about another administrator.
+    #[serde(default)]
+    pub confirm: String,
 }
 
 /// Reset somebody else's password. Your own needs the current one (Settings).
@@ -341,11 +350,15 @@ pub async fn users_password(State(st): State<SharedState>, u: AuthUser, Path(nam
     if a.id == u.id {
         return Err(AppError::bad("change your own password from Settings (current password required)"));
     }
+    if !a.sub {
+        confirm(&st, &u, &r.confirm)?;
+    }
     accounts::reset_password(&st.db, &name, &r.password)?;
     if a.sub {
         st.db.edit_profile(a.id, |p| p.must_change = true)?;
     }
     st.sessions.revoke_user(a.id);
+    crate::model::link::cancel_open(&st, a.id);
     st.db.audit(&u.username, "user_password_reset", &name)?;
     ok()
 }
