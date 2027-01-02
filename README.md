@@ -405,6 +405,26 @@ All endpoints are under `<entrance>/api` and require the session cookie (except
   `Permissions-Policy` (camera/microphone/geolocation/payment off) and
   `Cross-Origin-Opener-Policy: same-origin`.
 
+### Linked panels
+
+One panel can see and manage others (**Panels** in the navigation). On the server to be managed, open
+**Managed by**, choose the rights and make a code; paste it under **Linked panels** on the other one.
+
+| Rights | The other panel can |
+|---|---|
+| View only | see load, services, websites, certificates and alerts |
+| Manage | also start, stop and restart services and update this panel |
+| Full access | also open this panel, signed in as the administrator who made the code |
+
+- The code holds the address and a secret that works once within ten minutes. It needs the administrator's password.
+- The managing panel makes an Ed25519 key per link; the managed one stores the public key only. Requests are
+  signed over link, time, a one-time number and content.
+- Connections use HTTPS without redirects. The certificate must be publicly trusted, or be exactly the one whose
+  fingerprint is in the code.
+- Only `POST /api/link/pair`, `/api/link/call` and `/api/auth/linked` serve this, and not at the ports of sub accounts.
+- Full access skips the password and two-step sign-in of the managed panel, so the managing panel must be
+  protected at least as well. Ending a link ends its sessions.
+
 ## Limitations
 
 - The software manager needs Ubuntu or Debian. MySQL publishes amd64 packages only; Apache publishes none, so the distribution's are used.

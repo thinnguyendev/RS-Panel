@@ -3,6 +3,33 @@
 Every release of RS Panel, newest first. Each entry starts with one sentence, then lists changes under
 the same headings in the same order: New, Improved, Fixed, Security, Good to know.
 
+## 0.12.0 (2027-01-02)
+
+Link your servers: see and manage other RS Panels from one of them.
+
+### New
+- **Panels**: load, memory, disk, services, websites, certificates and alerts of every linked server on one page, asked once a minute. You get an alert when a server stops answering.
+- **Link with a code**: make a code on the server to be managed, paste it on the other one. No password is shared.
+- **Three levels of rights**, chosen on the managed server: view only; manage (services and panel updates); or full access, which also opens that panel signed in.
+- **Update several panels at once** from the same page.
+- **Managed by**: see which panels can reach this server, when and from where they last did, and end a link at once.
+
+### Security
+- Each link has a key of its own. The managed panel keeps only the public half, so a copy of its database opens nothing. Every request is signed, works for two minutes at most and only once.
+- A code works once, for ten minutes, and can only be made with your password. It can be tied to one IP address.
+- Panels are reached over HTTPS only. A certificate made by the server itself is recognised by its fingerprint.
+- A linked panel reaches a handful of functions, never the rest of the API. Private accounts stay hidden.
+- Ending a link also signs out everybody who came in through it. Both panels write down what was done.
+- Creating an administrator, changing the password of another one and setting up an authenticator app now ask for your own password. Before, somebody with only a borrowed session could give themselves lasting access.
+- Changing a password also cancels link codes and sign-ins from linked panels that are still open.
+- Accounts can no longer have names the panel uses for its own entries in the activity log.
+
+### Good to know
+- With full access, whoever controls the managing panel controls the managed server too. Protect it with two-step sign-in, and choose view or manage where that is enough.
+- Both panels need version 0.12.0, and the clocks of the servers must be right to within two minutes.
+- Ending a link does not undo what was done with full access before. If you no longer trust the other panel, also check accounts, cron jobs and SSH keys.
+- After changing the secret entrance, the address or a self-made certificate of a managed panel, link it again.
+
 ## 0.11.1 (2027-01-02)
 
 Closes several ways in which a sub account could reach beyond its own websites and databases. Update soon if you have given accounts to other people.

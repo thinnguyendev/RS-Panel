@@ -2,9 +2,9 @@ import { Component, createContext, lazy, Suspense, useContext, useEffect, useLay
 import { can, clearCache, GET, isMember, POST, setMember, setSub, setUnauthorizedHandler, useApi, type Member } from './api';
 import { setTimezones } from './format';
 import { NAV, type NavItem } from './nav';
-import Auth, { FirstPassword } from './pages/auth';
+import Auth, { FirstPassword, LinkedSignIn } from './pages/auth';
 import { resolvedTheme, setPref, useMedia, usePrefs } from './prefs';
-import { go, href, onPrepare, useRoute, type Route } from './router';
+import { go, href, linkTicket, onPrepare, useRoute, type Route } from './router';
 import { closeAllDialogs, Dialog, DialogHost, Empty, Icon, IconButton, MenuButton, openDialog, Skeleton, SnackHost, type IconName } from './ui';
 import type { CaptchaInfo } from './ui/captcha';
 import { Notifications } from './ui/notifications';
@@ -39,6 +39,7 @@ const PAGES: Record<string, Loader> = {
   alerts: () => import('./pages/alerts'),
   accounts: () => import('./pages/accounts'),
   audit: () => import('./pages/audit'),
+  panels: () => import('./pages/panels'),
   settings: () => import('./pages/settings'),
   home: () => import('./pages/member-home'),
 };
@@ -65,6 +66,7 @@ class PageBoundary extends Component<{ children: ReactNode }, { error: Error | n
 }
 
 export default function App() {
+  const [ticket, setTicket] = useState(linkTicket);
   const [auth, setAuth] = useState<{ has_users: boolean; authenticated: boolean; hostname?: string; captcha?: CaptchaInfo | null; passkeys?: boolean } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const check = () => GET('auth/status').then((s) => { setFailed(null); setSub(!!s.sub); setAuth(s); }).catch((e) => setFailed((e as Error).message));
@@ -75,6 +77,7 @@ export default function App() {
   let body: ReactNode;
   if (failed && !auth) body = <div className="auth"><div className="panel"><Empty icon="error" title="The panel is not responding" action={<IconButton icon="refresh" label="Try again" onClick={check} />}>{failed}</Empty></div></div>;
   else if (!auth) body = null;
+  else if (ticket) body = <LinkedSignIn ticket={ticket} hostname={auth.hostname} done={async () => { clearCache(); await check(); setTicket(null); }} />;
   else if (!auth.authenticated) body = <Auth setup={!auth.has_users} hostname={auth.hostname} captcha={auth.captcha} passkeys={auth.passkeys} done={check} />;
   else body = <Shell onLogout={check} />;
   return <>{body}<SnackHost /></>;

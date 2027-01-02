@@ -112,7 +112,7 @@ pub async fn bootstrap(State(state): State<SharedState>, Json(req): Json<Bootstr
 }
 
 /// Build the Set-Cookie + JSON response shared by login and bootstrap.
-fn session_response(state: &SharedState, login: auth_uc::Login, portal: Option<i64>) -> Response {
+pub fn session_response(state: &SharedState, login: auth_uc::Login, portal: Option<i64>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
@@ -296,11 +296,19 @@ pub async fn change_password(
     accounts::change_password(&state.db, &user.username, &req.current, &req.new)?;
     // Whoever else is signed in to this account has to know the new password.
     state.sessions.revoke_others(user.id, http::token_from_headers(&headers).as_deref());
+    crate::model::link::cancel_open(&state, user.id);
     state.db.audit(&user.username, "password_changed", "")?;
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn totp_setup(State(state): State<SharedState>, user: AuthUser) -> Res<Json<Value>> {
+#[derive(Deserialize)]
+pub struct TotpSetupReq {
+    #[serde(default)]
+    pub password: String,
+}
+pub async fn totp_setup(State(state): State<SharedState>, user: AuthUser, Json(r): Json<TotpSetupReq>) -> Res<Json<Value>> {
+    // Otherwise a borrowed session could lock the owner out.
+    crate::view::accounts_api::confirm(&state, &user, &r.password)?;
     let secret = accounts::totp_setup(&state.db, &user.username)?;
     let url = auth::otpauth_url("RSPanel", &user.username, &secret);
     let svg = qr_svg(&url)?;

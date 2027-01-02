@@ -24,6 +24,8 @@ pub struct Session {
     pub user_id: i64,
     pub username: String,
     pub expires: Instant,
+    /// Came through this linked panel and ends with the link.
+    pub link: Option<String>,
 }
 
 impl SessionStore {
@@ -35,6 +37,10 @@ impl SessionStore {
     }
 
     pub fn create(&self, user_id: i64, username: &str) -> String {
+        self.create_for(user_id, username, None)
+    }
+
+    pub fn create_for(&self, user_id: i64, username: &str, link: Option<String>) -> String {
         let mut raw = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw);
         let token = hex::encode(raw);
@@ -46,6 +52,7 @@ impl SessionStore {
                 user_id,
                 username: username.to_string(),
                 expires: Instant::now() + SESSION_TTL,
+                link,
             },
         );
         token
@@ -58,6 +65,7 @@ impl SessionStore {
                 user_id: s.user_id,
                 username: s.username.clone(),
                 expires: s.expires,
+                link: s.link.clone(),
             }),
             _ => None,
         }
@@ -71,6 +79,10 @@ impl SessionStore {
     /// deleted or renamed, so old tokens cannot keep acting as them).
     pub fn revoke_others(&self, user_id: i64, keep: Option<&str>) {
         self.inner.lock().unwrap().retain(|t, s| s.user_id != user_id || Some(t.as_str()) == keep);
+    }
+
+    pub fn revoke_link(&self, id: &str) {
+        self.inner.lock().unwrap().retain(|_, s| s.link.as_deref() != Some(id));
     }
 
     pub fn revoke_user(&self, user_id: i64) {
@@ -114,6 +126,11 @@ pub fn validate_username(u: &str) -> Result<(), String> {
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
     {
         return Err("username has invalid characters".into());
+    }
+    // The panel writes these into the activity log; an account with the same
+    // name would see those entries as its own.
+    if ["cli", "link", "panel", "passkey"].iter().any(|r| r.eq_ignore_ascii_case(u)) {
+        return Err("this name is used by the panel itself".into());
     }
     Ok(())
 }
@@ -205,4 +222,23 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_the_panel_itself_are_taken() {
+        assert!(["cli", "Link", "panel", "PASSKEY", "link: a", "a"].iter().all(|n| validate_username(n).is_err()));
+        assert!(["admin", "panels", "link-1"].iter().all(|n| validate_username(n).is_ok()));
+    }
+
+    #[test]
+    fn sessions_end_with_their_link() {
+        let s = SessionStore::new();
+        let (own, linked, other) = (s.create(1, "a"), s.create_for(1, "a", Some("x".into())), s.create_for(1, "a", Some("y".into())));
+        s.revoke_link("x");
+        assert!(s.get(&own).is_some() && s.get(&linked).is_none() && s.get(&other).is_some());
+    }
 }

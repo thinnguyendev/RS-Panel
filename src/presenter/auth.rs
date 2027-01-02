@@ -111,11 +111,11 @@ pub async fn login(
         }
     }
     guard.drop_pass(ip, username);
-    enter(state, user, ip, portal, how)
+    enter(state, user, ip, portal, how, None)
 }
 
 /// Last step of every way to sign in: is this account allowed, and here?
-fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str) -> Res<Login> {
+fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str, link: Option<String>) -> Res<Login> {
     let guard = &state.sessions.guard;
     guard.signed_in(ip, &user.username);
     let account = state.db.account(user.id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "invalid username or password"))?;
@@ -131,10 +131,36 @@ fn enter(state: &State, user: User, ip: &str, portal: Option<i64>, how: &str) ->
     if account.profile.suspended {
         return Err(AppError::new(StatusCode::FORBIDDEN, "This account is suspended. Contact your administrator."));
     }
-    let token = state.sessions.create(user.id, &user.username);
-    state.db.audit(&user.username, "login", ip)?;
+    state.db.audit(&user.username, "login", &if link.is_some() { format!("{ip} with {how}") } else { ip.to_string() })?;
+    let token = state.sessions.create_for(user.id, &user.username, link);
     notify::signed_in(state, &user.username, ip, how);
     Ok(Login { user, token })
+}
+
+/// Sign in from a linked panel, as the administrator who allowed it. The other
+/// panel has proven itself with its key, see `model::link`.
+pub fn login_linked(state: &State, ticket: &str, ip: &str) -> Res<Login> {
+    let guard = &state.sessions.guard;
+    let policy = guard.policy(&state.db);
+    if let Err(minutes) = guard.begin(&policy, ip, "(link)") {
+        return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many failed sign-ins from your address. Try again in {minutes} min.")));
+    }
+    let gone = || AppError::new(StatusCode::UNAUTHORIZED, "session expired");
+    match crate::model::link::redeem(state, ticket) {
+        Ok(link) => {
+            let (user, _) = state.db.find_user_by_id(link.admin.ok_or_else(gone)?)?.ok_or_else(gone)?;
+            if state.db.account(user.id)?.is_none_or(|a| a.sub) {
+                return Err(gone());
+            }
+            guard.refund(ip);
+            enter(state, user, ip, None, &format!("the linked panel {}", link.name), Some(link.id))
+        }
+        Err(e) => {
+            guard.fail(&policy, ip, "(link)");
+            state.db.audit("link", "login_failed", ip)?;
+            Err(e)
+        }
+    }
 }
 
 /// Sign in with a passkey. It already proves device and person, so neither a
@@ -148,7 +174,7 @@ pub fn login_passkey(state: &State, headers: &axum::http::HeaderMap, reply: &cra
     match crate::model::passkey::finish_login(state, headers, reply) {
         Ok(id) => {
             let (user, _) = state.db.find_user_by_id(id)?.ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "session expired"))?;
-            enter(state, user, ip, portal, "a passkey")
+            enter(state, user, ip, portal, "a passkey", None)
         }
         Err(e) => {
             guard.fail(&policy, ip, "(passkey)");

@@ -104,21 +104,23 @@ function DeleteSub({ u, close, done }: { u: User; close: () => void; done: () =>
   );
 }
 
-function Form({ mode, user, close, done }: { mode: 'create' | 'rename' | 'password'; user?: string; close: () => void; done: () => Promise<void> }) {
-  const f = useForm({ username: mode === 'rename' ? user! : '', password: '', repeat: '' });
+function Form({ mode, user, admin, close, done }: { mode: 'create' | 'rename' | 'password'; user?: string; admin?: boolean; close: () => void; done: () => Promise<void> }) {
+  const f = useForm({ username: mode === 'rename' ? user! : '', password: '', repeat: '', confirm: '' });
+  const prove = mode === 'create' || (mode === 'password' && admin);
   const title = { create: 'New administrator', rename: `Rename ${user}`, password: `New password for ${user}` }[mode];
   return (
     <FormDialog size="small" title={title} submit={{ create: 'Create account', rename: 'Rename', password: 'Change password' }[mode]} close={close} onSubmit={async () => {
       if (mode !== 'rename' && f.v.password !== f.v.repeat) throw new Error('The two passwords do not match.');
       const username = f.v.username.trim();
-      if (mode === 'create') await POST('users', { username, password: f.v.password });
+      if (mode === 'create') await POST('users', { username, password: f.v.password, confirm: f.v.confirm });
       else if (mode === 'rename') await PUT(`users/${enc(user!)}`, { new_username: username });
-      else await POST(`users/${enc(user!)}/password`, { password: f.v.password });
+      else await POST(`users/${enc(user!)}/password`, { password: f.v.password, confirm: f.v.confirm });
       toast({ create: 'Account created', rename: 'Account renamed', password: 'Password changed' }[mode]);
       void done();
     }}>
       {mode !== 'password' && <TextField label="Username" required autoFocus hint="3 to 32 letters, digits, dots, dashes or underscores." {...f.bind('username')} />}
       {mode !== 'rename' && <><TextField label="Password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters." {...f.bind('password')} /><TextField label="Repeat password" type="password" autoComplete="new-password" required {...f.bind('repeat')} /></>}
+      {prove && <TextField label="Your own password" type="password" autoComplete="current-password" required hint="Confirms that it is you." {...f.bind('confirm')} />}
       {mode === 'create' && <Banner tone="info">Administrators have full control of the server. Create a sub account for someone who should only manage their own websites.</Banner>}
       {mode === 'password' && <Banner tone="info">This signs {user} out everywhere.</Banner>}
     </FormDialog>
@@ -129,7 +131,7 @@ function Users() {
   const { refresh } = useSession();
   const q = useApi<Data>('users');
   const done = async () => { await q.reload(); refresh(); };
-  const open = (mode: 'create' | 'rename' | 'password', user?: string) => () => { openDialog((close) => <Form mode={mode} user={user} close={close} done={done} />); };
+  const open = (mode: 'create' | 'rename' | 'password', user?: string, admin?: boolean) => () => { openDialog((close) => <Form mode={mode} user={user} admin={admin} close={close} done={done} />); };
   const suspend = async (u: User) => {
     if (!u.suspended && !(await confirm({ title: `Suspend ${u.username}?`, body: 'It is signed out, its FTP accounts stop, and its websites show the suspended page until you resume it. Containers keep running.', action: 'Suspend', danger: true }))) return;
     await PUT_suspend(u);
@@ -151,7 +153,7 @@ function Users() {
         u.sub && !!u.port && d.hosting && { label: 'Domain', icon: 'globe', onClick: () => { openDialog((close) => <DomainDialog title={`Domain of ${u.username}`} path={`users/${enc(u.username)}/domain`} current={u.domain} note="The account's panel opens at this domain on port 443. Its port keeps working." close={close} done={done} />); } },
         u.sub && { label: u.suspended ? 'Resume' : 'Suspend', icon: u.suspended ? 'play_arrow' : 'pause', onClick: () => suspend(u) },
         !u.private && { label: 'Rename', icon: 'edit', onClick: open('rename', u.username) },
-        u.current ? { label: 'Password, two-step sign-in and passkeys', icon: 'security', onClick: () => go('/settings') } : !u.private && { label: 'Change password', icon: 'key', onClick: open('password', u.username) },
+        u.current ? { label: 'Password, two-step sign-in and passkeys', icon: 'security', onClick: () => go('/settings') } : !u.private && { label: 'Change password', icon: 'key', onClick: open('password', u.username, !u.sub) },
         !u.current && { label: 'Delete', icon: 'delete', danger: true, onClick: async () => {
           if (u.sub) { openDialog((close) => <DeleteSub u={u} close={close} done={done} />); return; }
           if (await confirm({ title: `Delete ${u.username}?`, body: 'The account is signed out and can no longer use the panel.', action: 'Delete', danger: true })) { await DEL(`users/${enc(u.username)}`); toast('Account deleted'); await done(); }

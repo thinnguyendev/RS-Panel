@@ -161,6 +161,21 @@ impl Db {
                 created_at TEXT NOT NULL,
                 last_used TEXT
             );
+            -- Linked panels: side 'up' manages this one, 'down' is managed from here.
+            CREATE TABLE IF NOT EXISTS links (
+                id TEXT PRIMARY KEY,
+                side TEXT NOT NULL,
+                name TEXT NOT NULL,
+                level TEXT NOT NULL,
+                key TEXT NOT NULL,
+                url TEXT NOT NULL,
+                pin TEXT NOT NULL,
+                admin INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                only_ip TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                seen INTEGER NOT NULL,
+                seen_ip TEXT NOT NULL
+            );
             "#,
         )?;
         let have: Vec<String> = c
@@ -888,6 +903,38 @@ impl Db {
     }
 
     // ---------- passkeys ----------
+
+    pub fn links(&self) -> Res<Vec<crate::model::link::Link>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT id, side, name, level, key, url, pin, admin, only_ip, created, seen, seen_ip FROM links ORDER BY name COLLATE NOCASE, created")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(crate::model::link::Link {
+                    id: r.get(0)?, up: r.get::<_, String>(1)? == "up", name: r.get(2)?, level: r.get(3)?, key: r.get(4)?, url: r.get(5)?,
+                    pin: r.get(6)?, admin: r.get(7)?, only_ip: r.get(8)?, created: r.get(9)?, seen: r.get(10)?, seen_ip: r.get(11)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+    /// Add a link, or give it a new name.
+    pub fn put_link(&self, l: &crate::model::link::Link) -> Res<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO links(id, side, name, level, key, url, pin, admin, only_ip, created, seen, seen_ip) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+            params![l.id, if l.up { "up" } else { "down" }, l.name, l.level, l.key, l.url, l.pin, l.admin, l.only_ip, l.created, l.seen, l.seen_ip],
+        )?;
+        Ok(())
+    }
+    pub fn link_seen(&self, id: &str, at: i64, ip: &str) -> Res<()> {
+        self.conn.lock().unwrap().execute("UPDATE links SET seen=?2, seen_ip=?3 WHERE id=?1", params![id, at, ip])?;
+        Ok(())
+    }
+    pub fn delete_link(&self, id: &str) -> Res<()> {
+        self.conn.lock().unwrap().execute("DELETE FROM links WHERE id=?", [id])?;
+        Ok(())
+    }
 
     pub fn passkeys(&self, user_id: i64) -> Res<Vec<serde_json::Value>> {
         let c = self.conn.lock().unwrap();

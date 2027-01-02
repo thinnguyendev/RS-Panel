@@ -1,8 +1,8 @@
 /** Two-step sign-in: an authenticator app, codes by email, recovery codes. */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { isMember, POST, useApi } from '../api';
 import { go } from '../router';
-import { Banner, Button, CopyButton, Dialog, FormDialog, Load, openDialog, SettingRow, Status, TextField, toast, useForm } from '../ui';
+import { Button, CopyButton, Dialog, FormDialog, Load, openDialog, SettingRow, Status, TextField, toast, useForm } from '../ui';
 
 interface Second { app: boolean; email: string | null; recovery_left: number; mail_ready: boolean }
 type P = { close: () => void; done: () => Promise<void> };
@@ -28,14 +28,16 @@ function showRecovery(codes: string[] | null | undefined) {
 
 function AppOn({ close, done }: P) {
   const [s, setS] = useState<{ qr_svg: string; secret: string } | null>(null);
-  const [error, setError] = useState('');
-  const f = useForm({ code: '' });
-  useEffect(() => { POST('auth/totp/setup').then(setS).catch((e) => setError((e as Error).message)); }, []);
-  if (error) return <Dialog title="Authenticator app" close={close}><Banner tone="bad">{error}</Banner></Dialog>;
+  const f = useForm({ password: '', code: '' });
+  if (!s) return (
+    <FormDialog size="small" title="Authenticator app" submit="Continue" close={close} onSubmit={async () => { setS(await POST('auth/totp/setup', { password: f.v.password })); throw new Error(''); }}>
+      <TextField label="Your password" type="password" autoComplete="current-password" required autoFocus hint="Confirms that it is you." {...f.bind('password')} />
+    </FormDialog>
+  );
   return (
-    <FormDialog size="small" title="Set up an authenticator app" submit="Turn on" close={close} disabled={!s} onSubmit={async () => { const r = await POST('auth/totp/enable', { code: f.v.code.replace(/\s/g, '') }); toast('Two-step sign-in is on'); void done(); showRecovery(r.recovery); }}>
+    <FormDialog size="small" title="Set up an authenticator app" submit="Turn on" close={close} onSubmit={async () => { const r = await POST('auth/totp/enable', { code: f.v.code.replace(/\s/g, '') }); toast('Two-step sign-in is on'); void done(); showRecovery(r.recovery); }}>
       <p>Scan this with Google Authenticator, Authy, 1Password, Microsoft Authenticator or another app, or enter the key by hand. Then type the code it shows.</p>
-      {s && <><div className="qr" dangerouslySetInnerHTML={{ __html: s.qr_svg }} /><div className="row"><span className="mono break grow">{s.secret}</span><CopyButton text={s.secret} label="Copy key" /></div></>}
+      <><div className="qr" dangerouslySetInnerHTML={{ __html: s.qr_svg }} /><div className="row"><span className="mono break grow">{s.secret}</span><CopyButton text={s.secret} label="Copy key" /></div></>
       <TextField label="6-digit code" {...CODE} inputMode="numeric" maxLength={7} {...f.bind('code')} />
     </FormDialog>
   );
